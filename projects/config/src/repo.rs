@@ -87,6 +87,9 @@ impl fmt::Display for PackageSpec<'_> {
   }
 }
 
+/// Prefixes shared by the (normalised) names of the official ecosystem & platform plugins.
+const OFFICIAL_PLUGIN_PREFIXES: [&str; 2] = ["doup-ecosystem-plugin-", "doup-platform-plugin-"];
+
 impl DoupRepoPlugin {
   /// Parses [`Self::plugin`]: anything ending in `.wasm` is a module path, anything else a package reference.
   ///
@@ -112,11 +115,22 @@ impl DoupRepoPlugin {
   ///
   /// - A wasm module path gives its file name minus the extension, eg: `./a/b.wasm` → `b`.
   /// - A wkg package reference drops the version, eg: `namespace:package@1.2.3` → `namespace:package`.
-  pub fn name(&self) -> &str {
-    match self.plugin.strip_suffix(".wasm") {
+  ///
+  /// Either way `_` and `:` become `-`, so a local build of a plugin (`doup_ecosystem_plugin_cargo.wasm`)
+  /// and its published package (`doup:ecosystem-plugin-cargo`) share a name. Official plugins then
+  /// lose their `doup-ecosystem-plugin-` or `doup-platform-plugin-` prefix, leaving just the ecosystem or
+  /// platform, eg: `cargo`. Third party plugins keep their full name.
+  pub fn name(&self) -> String {
+    let raw = match self.plugin.strip_suffix(".wasm") {
       // Split on both separators so Windows style paths work regardless of the host OS.
       Some(path) => path.rsplit(['/', '\\']).next().unwrap_or(path),
       None => self.plugin.split_once('@').map_or(self.plugin.as_str(), |(package, _version)| package),
+    };
+    let name = raw.replace(['_', ':'], "-");
+    let stripped = OFFICIAL_PLUGIN_PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix));
+    match stripped {
+      Some(short) if !short.is_empty() => short.to_owned(),
+      _ => name,
     }
   }
 }
@@ -302,11 +316,14 @@ ecosystems:
   #[test]
   fn name_is_the_wasm_file_stem_or_the_unversioned_package() {
     for (plugin_ref, name) in [
-      ("./target/wasm32-wasip3/release/doup_ecosystem_plugin_cargo.wasm", "doup_ecosystem_plugin_cargo"),
+      ("./target/wasm32-wasip3/release/doup_ecosystem_plugin_cargo.wasm", "cargo"),
+      ("doup:ecosystem-plugin-cargo@0.1.0", "cargo"),
+      ("doup:platform-plugin-github@1", "github"),
+      ("acme:ecosystem-plugin-cargo", "acme-ecosystem-plugin-cargo"),
       ("C:\\plugins\\npm.wasm", "npm"),
       ("cargo.wasm", "cargo"),
-      ("doup:cargo@^1.2.3", "doup:cargo"),
-      ("doup:cargo", "doup:cargo"),
+      ("doup:cargo@^1.2.3", "doup-cargo"),
+      ("doup:cargo", "doup-cargo"),
     ] {
       assert_eq!(plugin(plugin_ref, None).name(), name, "{plugin_ref}");
     }

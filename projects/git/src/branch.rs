@@ -55,7 +55,7 @@ impl<'a> UpdateBranch<'a> {
 
 impl fmt::Display for UpdateBranch<'_> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    let name = render(self.plugin.name(), &self.dependency.name, self.dependency.registry.as_deref(), self.latest);
+    let name = render(&self.plugin.name(), &self.dependency.name, self.dependency.registry.as_deref(), self.latest);
     f.write_str(&name)
   }
 }
@@ -121,11 +121,11 @@ mod tests {
     let plugin = plugin("./target/wasm32-wasip3/release/doup_ecosystem_plugin_cargo.wasm");
     assert_eq!(
       UpdateBranch::new(&plugin, &dependency("anyhow", None), false).to_string(),
-      "doup/doup_ecosystem_plugin_cargo/next/anyhow-4906a94f"
+      "doup/cargo/next/anyhow-dd405dc2"
     );
     assert_eq!(
       UpdateBranch::new(&plugin, &dependency("anyhow", Some("https://my.registry/index")), true).to_string(),
-      "doup/doup_ecosystem_plugin_cargo/latest/anyhow-647e9760"
+      "doup/cargo/latest/anyhow-47f1ac8f"
     );
   }
 

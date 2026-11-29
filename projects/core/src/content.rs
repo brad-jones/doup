@@ -123,7 +123,7 @@ fn details_table(update: &PlannedUpdate) -> String {
   format!(
     "| Dependency | Ecosystem | Registry | From | To |\n| --- | --- | --- | --- | --- |\n| {} | {} | {registry} | {} | {} |\n\n",
     cell_code(&dependency.name),
-    cell_code(update.ecosystem.name()),
+    cell_code(&update.ecosystem.name()),
     cell_code(&dependency.current_version),
     cell_code(&update.target.version),
   )
