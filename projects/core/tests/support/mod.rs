@@ -51,7 +51,14 @@ impl Remote {
     self.dir.path().join(name)
   }
 
-  fn git(&self, args: &[&str]) -> String {
+  /// A full clone of the remote made with plain git, as a developer would have checked it out.
+  pub fn checkout(&self) -> PathBuf {
+    self.git(&["clone", "-q", &self.url, "local"]);
+    self.path("local")
+  }
+
+  /// Runs git in the fixture's dir, isolated from the developer's own config.
+  pub fn git(&self, args: &[&str]) -> String {
     self.git_as("dev@example.com", args)
   }
 
@@ -319,6 +326,8 @@ impl Ecosystem for FakeEcosystem {
 pub struct FakePlugins {
   pub platforms: HashMap<String, Arc<FakePlatform>>,
   pub ecosystems: HashMap<String, Arc<FakeEcosystem>>,
+  /// The context every platform plugin was loaded with.
+  pub contexts: Arc<Mutex<Vec<LoadContext>>>,
 }
 
 impl FakePlugins {
@@ -336,7 +345,8 @@ impl PluginLoader for FakePlugins {
   type Platform = Arc<FakePlatform>;
   type Ecosystem = Arc<FakeEcosystem>;
 
-  async fn load_platform(&self, plugin: &DoupRepoPlugin, _: &LoadContext) -> Result<Self::Platform, PluginError> {
+  async fn load_platform(&self, plugin: &DoupRepoPlugin, context: &LoadContext) -> Result<Self::Platform, PluginError> {
+    self.contexts.lock().unwrap().push(context.clone());
     self.platforms.get(&plugin.plugin).cloned().ok_or_else(|| fake_error(&plugin.plugin))
   }
 

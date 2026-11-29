@@ -34,7 +34,8 @@ defaults. `run` never fails as a whole, see [Errors](#errors).
 Every repo goes through the same pipeline, in its own tokio task:
 
 1. **Clone** the repo (depth 1) into a temp dir, with the auth from the bot config.
-2. **Load its config** (`doup.yaml`, plus `DOUP_REPO_*` & `DOUP_REPO_<index>_*` env overrides, see `doup-config`).
+2. **Load its config** (`doup.yaml`, plus `DOUP_REPO_*` & `DOUP_REPO_<index>_*` env overrides, see `doup-config`). In
+   [local mode](#local-mode) this comes from the local checkout instead.
 3. **Load its plugins**, the platform & every ecosystem, concurrently. A bad config or module fails here, before any
    work starts. Package plugins must be pinned by the repo's `doup.lock`, & are downloaded (or taken from the cache) by
    one `PackageClient` shared by every repo, see `doup-plugin-host`.
@@ -46,6 +47,30 @@ Every repo goes through the same pipeline, in its own tokio task:
 7. **Reconcile**: decide what to do, see [below](#reconciliation). This step is pure.
 8. **Execute**, unless it's a dry run: build & push each update then open or update its pull request, then close pull
    requests, then delete branches.
+
+## Local mode
+
+`.local(dir)` narrows an `Updater` down to the one repo checked out at, or above, `dir`, much like Renovate's local
+platform but running the whole pipeline. It's for trying out a `doup.yaml` change before committing it, and is what
+`doup update --local [DIR]` does:
+
+```rust
+let config = DoupBotConfigFile::load_or_default(None, None)?.merged; // a bot config is optional
+let report = Updater::from_config(&config).local(Path::new(".")).await?.dry_run(true).run().await;
+```
+
+- The repo is found with `Git::discover_local`, failing with a `GitError` when `dir` isn't in a working tree or the repo
+  has no `origin` remote.
+- Step 2 reads `doup.yaml` & `doup.lock` from the checkout as they are, uncommitted changes included, without any git
+  operations. It runs before the clone, so a broken config fails fast. Relative `.wasm` module paths resolve against the
+  checkout too.
+- Every other step runs in a fresh clone of `origin`'s default branch, exactly as for the bot's repos. So unpushed
+  commits & stray files in the checkout never end up in an update, and the checkout itself is never changed.
+- The clone uses the auth & env scope (`DOUP_REPO_<index>_*`) of the bot config's repo with the same origin (ignoring a
+  trailing `/` or `.git`), when there is one. Otherwise it relies on the user's own git setup (credential helpers,
+  ssh-agent, ...) & only `DOUP_REPO_*` env overrides apply.
+- Without a dry run, pull requests really are opened, updated & closed, so the platform plugin needs credentials with
+  the permissions to do so, eg: `DOUP_REPO_PLATFORM__WITH__GITHUB_TOKEN`.
 
 ## Concurrency
 

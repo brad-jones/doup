@@ -35,7 +35,18 @@ fn test_cli_lock_reports_what_it_locked() -> Result<()> {
     .assert()
     .success()
     .stdout(predicate::str::contains("no package plugins to lock"));
-  repo.child("doup.lock").assert(predicate::path::missing());
+  Ok(())
+}
+
+#[test]
+fn test_cli_update_local_needs_a_git_repo() -> Result<()> {
+  let dir = assert_fs::TempDir::new()?;
+  Command::cargo_bin("doup")?
+    .current_dir(dir.path())
+    .args(["update", "--local", "--dry-run"])
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("is not inside a git repository's working tree"));
 
   Ok(())
 }

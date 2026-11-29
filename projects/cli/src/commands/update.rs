@@ -4,6 +4,7 @@ use doup_config::{bot::DoupBotConfigFile, file::ConfigFile};
 use doup_core::{ActionOutcome, RepoReport, UpdateReport, Updater};
 use std::error::Error;
 use std::fmt::Write;
+use std::path::PathBuf;
 
 /// Runs the doup update process
 #[derive(Args)]
@@ -11,13 +12,28 @@ pub struct UpdateArgs {
   /// Does not make any changes or create any PRs, only reports what actions would be taken.
   #[arg(long)]
   dry_run: bool,
+
+  /// Updates only the git repo checked out at DIR (default: the current dir), instead of the bot config's repos.
+  ///
+  /// The repo's doup config & lock file are read from the checkout as they are, uncommitted changes included, while
+  /// its dependencies are updated from a fresh clone of its origin's default branch. The bot config is optional.
+  /// Without --dry-run pull requests really are opened, so the platform plugin needs credentials, eg:
+  /// DOUP_REPO_PLATFORM__WITH__GITHUB_TOKEN.
+  #[arg(long, value_name = "DIR", num_args = 0..=1, default_missing_value = ".")]
+  local: Option<PathBuf>,
 }
 
 pub async fn update(args: UpdateArgs) -> Result<()> {
   // Load the bot config. This controls settings that affect the
   // overall operation of doup - eg: which git backend to use.
-  let config = DoupBotConfigFile::load(None, None)?.merged;
-  let report = Updater::from_config(&config).dry_run(args.dry_run).run().await;
+  let updater = match &args.local {
+    None => Updater::from_config(&DoupBotConfigFile::load(None, None)?.merged),
+    Some(dir) => {
+      let config = DoupBotConfigFile::load_or_default(None, None)?.merged;
+      Updater::from_config(&config).local(dir).await?
+    }
+  };
+  let report = updater.dry_run(args.dry_run).run().await;
   print!("{}", render(&report));
 
   let failed = report.failed_repos().count();

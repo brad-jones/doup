@@ -299,6 +299,80 @@ macro_rules! update_tests {
       assert_eq!((platform.open_prs().len(), other_platform.open_prs().len()), (3, 3));
       assert_eq!(ecosystem.max_concurrent_applies.load(Ordering::SeqCst), 2);
     }
+
+    fn canonical(path: &std::path::Path) -> std::path::PathBuf {
+      std::fs::canonicalize(path).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn local_mode_uses_the_checkouts_config_but_updates_a_clean_clone() {
+      let remote = Remote::new();
+      let local = remote.checkout();
+      // Only in the checkout: an unpushed commit, an uncommitted config naming another ecosystem & a stray file.
+      remote.git(&["-C", "local", "commit", "-q", "--allow-empty", "-m", "unpushed"]);
+      let head = remote.git(&["-C", "local", "rev-parse", "HEAD"]);
+      let config = format!("platform:\n  use: {PLATFORM}\necosystems:\n  - use: ./local.wasm\n");
+      std::fs::write(local.join("doup.yaml"), config).unwrap();
+      std::fs::write(local.join("stray.txt"), "stray").unwrap();
+      let sub = local.join("a/b");
+      std::fs::create_dir_all(&sub).unwrap();
+
+      let (mut plugins, platform, _) = FakePlugins::single();
+      let ecosystem = std::sync::Arc::new(FakeEcosystem::default());
+      plugins.ecosystems.insert("./local.wasm".to_string(), ecosystem.clone());
+      ecosystem.set("serde", "1.0.0", versions("1.1.0", None));
+
+      let report = updater(Vec::new(), &plugins).local(&sub).await.unwrap().run().await;
+      assert_success(&report);
+      assert_eq!(only_repo(&report).origin(), remote.url);
+      let contexts = plugins.contexts.lock().unwrap().clone();
+      let search_dirs: Vec<_> = contexts.iter().flat_map(|context| &context.search_dirs).map(|d| canonical(d)).collect();
+      assert_eq!(search_dirs, [canonical(&local)], "module plugins are found in the checkout");
+
+      let prs = platform.open_prs();
+      assert_eq!(prs.len(), 1);
+      let head_branch = &prs[0].head_branch;
+      assert_eq!(remote.file(head_branch, "serde.version").as_deref(), Some("1.1.0"));
+      assert!(remote.contains(head_branch, "main"));
+      assert_eq!(remote.file(head_branch, "stray.txt"), None);
+      assert_eq!(remote.file(head_branch, "doup.yaml"), remote.file("main", "doup.yaml"));
+
+      // The checkout is left exactly as it was.
+      assert_eq!(remote.git(&["-C", "local", "rev-parse", "HEAD"]), head);
+      assert_eq!(remote.git(&["-C", "local", "branch", "--list", "doup/*"]), "");
+      assert_eq!(remote.git(&["-C", "local", "status", "--porcelain"]), " M doup.yaml\n?? stray.txt\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn local_mode_uses_the_auth_of_a_repo_with_the_same_origin() {
+      let remote = Remote::new();
+      let local = remote.checkout();
+      let (plugins, ..) = FakePlugins::single();
+      let auth = doup_config::bot::DoupBotRepoAuth::Https { user: "u".into(), pass: "p".into() };
+      let other = doup_config::bot::DoupBotRepo { origin: "https://example.com/a/b.git".into(), auth: Some(auth) };
+
+      // Https auth can't be used with a file:// origin, so the clone only fails when the auth is picked up.
+      let report = updater(vec![other.clone()], &plugins).local(&local).await.unwrap().run().await;
+      assert_success(&report);
+      let matching = doup_config::bot::DoupBotRepo { origin: remote.url.clone(), ..other.clone() };
+      let report = updater(vec![other, matching], &plugins).local(&local).await.unwrap().run().await;
+      assert_eq!(report.repos().len(), 1);
+      let err = only_repo(&report).error();
+      assert!(matches!(err, Some(RepoError::Clone(err)) if matches!(**err, doup_git::GitError::AuthMismatch { .. })));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn local_mode_needs_a_repo_with_an_origin() {
+      let (plugins, ..) = FakePlugins::single();
+      let dir = tempfile::TempDir::new().unwrap();
+      let err = updater(Vec::new(), &plugins).local(dir.path()).await.unwrap_err();
+      assert!(matches!(err, doup_git::GitError::NotARepo { .. }), "{err:?}");
+
+      let status = std::process::Command::new("git").args(["init", "-q"]).arg(dir.path()).status().unwrap();
+      assert!(status.success());
+      let err = updater(Vec::new(), &plugins).local(dir.path()).await.unwrap_err();
+      assert!(matches!(err, doup_git::GitError::NoOrigin { .. }), "{err:?}");
+    }
   };
 }
 

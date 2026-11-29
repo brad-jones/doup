@@ -156,27 +156,23 @@ tasks:
     deps:
       - init:rustup
     cmds:
-      - cargo build -p doup-ecosystem-plugin-doup --release --target wasm32-wasip3
       - cargo build -p doup-ecosystem-plugin-cargo --release --target wasm32-wasip3
       - cargo build -p doup-platform-plugin-github --release --target wasm32-wasip3
 
   run:update:
-    desc: Local version of .github/workflows/update.yaml
+    desc: Runs a freshly built doup against freshly built plugins against this repo in local mode.
     deps:
       - build:cli
       - build:plugins
     env:
-      DOUP_BOT_GIT_BACKEND: grit
-      DOUP_BOT_REPOS__0__ORIGIN: https://github.com/brad-jones/doup.git
-      DOUP_BOT_REPOS__0__AUTH__USER: x-access-token
-      DOUP_BOT_REPOS__0__AUTH__PASS:
+      DOUP_REPO_PLATFORM__USE: "{{.TASKFILE_DIR}}/target/wasm32-wasip3/release/doup_platform_plugin_github.wasm"
+      DOUP_REPO_PLATFORM__WITH__GITHUB_TOKEN:
         sh: gh auth token -u brad-jones
-      DOUP_REPO_0_PLATFORM__WITH__GITHUB_TOKEN:
-        sh: gh auth token -u brad-jones
-      DOUP_REPO_0_ECOSYSTEMS__1__WITH__GITHUB_TOKEN:
+      DOUP_REPO_ECOSYSTEMS__0__USE: "{{.TASKFILE_DIR}}/target/wasm32-wasip3/release/doup_ecosystem_plugin_cargo.wasm"
+      DOUP_REPO_ECOSYSTEMS__0__WITH__GITHUB_TOKEN:
         sh: gh auth token -u brad-jones
     cmds:
-      - ./target/release/doup{{if eq OS "windows"}}.exe{{end}} update {{.CLI_ARGS}}
+      - ./target/release/doup{{if eq OS "windows"}}.exe{{end}} update --local {{.CLI_ARGS}}
 
   wkg:
     desc: Runs the wkg tool against the config file at the root of this repo.

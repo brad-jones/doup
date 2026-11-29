@@ -5,8 +5,10 @@ use crate::plugins::{PluginLoader, WasmPlugins};
 use crate::repo::RepoJob;
 use crate::report::{RepoReport, UpdateReport};
 use doup_config::bot::{Concurrency, DoupBotConfigFile, DoupBotRepo, GitBackendKind};
-use doup_git::{Git, GitCli, Grit, redact_url};
+use doup_config::repo::DoupRepoConfigFile;
+use doup_git::{Git, GitCli, GitError, Grit, redact_url};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -32,16 +34,38 @@ use tracing::{Instrument, info, info_span};
 #[derive(Debug, Clone)]
 pub struct Updater<L = WasmPlugins> {
   git: Git,
-  repos: Vec<DoupBotRepo>,
+  targets: Vec<Target>,
   concurrency: Concurrency,
   dry_run: bool,
   plugins: L,
 }
 
+/// A repo to update, & where its doup config comes from.
+#[derive(Debug, Clone)]
+struct Target {
+  repo: DoupBotRepo,
+  /// Layered over `DOUP_REPO_*` when loading the repo's config, eg: `DOUP_REPO_0`.
+  env_scope: Option<String>,
+  /// A local checkout to read the repo's config from, rather than its clone.
+  config_dir: Option<PathBuf>,
+}
+
 impl Updater<WasmPlugins> {
   /// Updates `repos` using `git`, with the default [`Concurrency`] & WASM plugins.
+  ///
+  /// The config of each repo is overridden by `DOUP_REPO_*` & `DOUP_REPO_<index>_*` env vars, `<index>` being its
+  /// position in `repos`.
   pub fn new(git: Git, repos: Vec<DoupBotRepo>) -> Self {
-    Self { git, repos, concurrency: Concurrency::default(), dry_run: false, plugins: WasmPlugins::default() }
+    let targets = repos
+      .into_iter()
+      .enumerate()
+      .map(|(index, repo)| Target {
+        repo,
+        env_scope: Some(DoupRepoConfigFile::repo_env_prefix(index)),
+        config_dir: None,
+      })
+      .collect();
+    Self { git, targets, concurrency: Concurrency::default(), dry_run: false, plugins: WasmPlugins::default() }
   }
 
   /// Updates the repos in `config`, with its git backend & concurrency.
@@ -69,8 +93,35 @@ impl<L: PluginLoader> Updater<L> {
 
   /// Loads plugins with `plugins` rather than as WASM modules.
   pub fn plugins<M: PluginLoader>(self, plugins: M) -> Updater<M> {
-    let Self { git, repos, concurrency, dry_run, .. } = self;
-    Updater { git, repos, concurrency, dry_run, plugins }
+    let Self { git, targets, concurrency, dry_run, .. } = self;
+    Updater { git, targets, concurrency, dry_run, plugins }
+  }
+
+  /// Updates only the repo checked out at, or above, `dir` instead: "local mode".
+  ///
+  /// The repo's config, lock file & module plugins are read from the checkout as they are, uncommitted changes
+  /// included. Everything else, from discovering dependencies to pushing updates, is done in a fresh clone of the
+  /// default branch of its `origin` remote, exactly as for any other repo. So the checkout is never changed, & what's
+  /// in it besides doup's own files never matters.
+  ///
+  /// When one of the repos given so far has the same origin, its auth & env scope (eg: `DOUP_REPO_0_*`) are used.
+  /// Otherwise the clone relies on the user's own git setup (eg: a credential helper or ssh-agent) & only the
+  /// `DOUP_REPO_*` env vars apply.
+  ///
+  /// # Errors
+  ///
+  /// Returns a [`GitError`] when `dir` is not inside a git repo's working tree, or the repo has no `origin` remote.
+  pub async fn local(mut self, dir: &Path) -> Result<Self, GitError> {
+    let local = self.git.discover_local(dir).await?;
+    info!(root = %local.root().display(), origin = %redact_url(local.origin()), "found local repo");
+    let configured = self.targets.into_iter().find(|target| same_origin(&target.repo.origin, local.origin()));
+    let (auth, env_scope) = configured.map(|target| (target.repo.auth, target.env_scope)).unwrap_or_default();
+    self.targets = vec![Target {
+      repo: DoupBotRepo { origin: local.origin().to_owned(), auth },
+      env_scope,
+      config_dir: Some(local.root().to_path_buf()),
+    }];
+    Ok(self)
   }
 
   /// Updates every repo, up to [`Concurrency::repos`] at once.
@@ -78,8 +129,8 @@ impl<L: PluginLoader> Updater<L> {
   /// Never fails as a whole: every error is confined to the repo, dependency or action it hit & recorded
   /// in the report, so one bad repo never stops the others. Must be called within a tokio runtime.
   pub async fn run(self) -> UpdateReport {
-    let Self { git, repos, concurrency, dry_run, plugins } = self;
-    info!(repos = repos.len(), dry_run, "updating repos");
+    let Self { git, targets, concurrency, dry_run, plugins } = self;
+    info!(repos = targets.len(), dry_run, "updating repos");
 
     let plugins = Arc::new(plugins);
     let repo_permits = Arc::new(Semaphore::new(concurrency.repos.get()));
@@ -87,12 +138,13 @@ impl<L: PluginLoader> Updater<L> {
 
     let mut tasks = JoinSet::new();
     let mut jobs = HashMap::new();
-    for (index, repo) in repos.into_iter().enumerate() {
+    for (index, Target { repo, env_scope, config_dir }) in targets.into_iter().enumerate() {
       let origin = redact_url(&repo.origin);
       let span = info_span!("repo", %origin);
       let job = RepoJob {
-        index,
         repo,
+        env_scope,
+        config_dir,
         origin: origin.clone(),
         git: git.clone(),
         plugins: plugins.clone(),
@@ -131,5 +183,27 @@ impl<L: PluginLoader> Updater<L> {
     let report = UpdateReport { repos: reports.into_iter().map(|(_, report)| report).collect() };
     info!(failed = report.failed_repos().count(), "updated repos");
     report
+  }
+}
+
+/// Whether two origin URLs name the same repo, ignoring a trailing `/` or `.git`.
+fn same_origin(a: &str, b: &str) -> bool {
+  let normalise = |url: &str| {
+    let url = url.trim_end_matches('/');
+    url.strip_suffix(".git").unwrap_or(url).to_owned()
+  };
+  normalise(a) == normalise(b)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::same_origin;
+
+  #[test]
+  fn origins_match_with_or_without_a_git_suffix() {
+    assert!(same_origin("https://github.com/a/b.git", "https://github.com/a/b"));
+    assert!(same_origin("git@github.com:a/b.git", "git@github.com:a/b/"));
+    assert!(!same_origin("https://github.com/a/b.git", "git@github.com:a/b.git"));
+    assert!(!same_origin("https://github.com/a/b.git", "https://github.com/a/bc.git"));
   }
 }

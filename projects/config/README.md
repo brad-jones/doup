@@ -44,6 +44,10 @@ for (index, repo) in bot.repos.iter().enumerate() {
 
 With no file, `merged` is built from the env alone. Either way it is validated against the schema as a whole.
 
+`DoupBotConfigFile::load_or_default` is the same, except that a missing file with no `DOUP_BOT_REPOS__*` env vars gives
+a config with no repos rather than a schema error. Local mode (`doup update --local`) uses it, as it needs no repos but
+still honours the rest of the bot config, eg: `DOUP_BOT_GIT_BACKEND`.
+
 The rest of `ConfigFile` does each step on its own:
 
 | Method                              | Does                                                                                         |

@@ -36,6 +36,12 @@ worktree.remove().await?; // or just drop it
 
 Every operation is async (built on `tokio`) and fails with a typed `GitError`.
 
+`git.discover_local(dir)` finds a repo that's already checked out instead, like `git -C <dir> rev-parse
+--show-toplevel`, returning a `LocalRepo` with its working tree's root and the URL of its `origin` remote. It changes
+nothing. It works from a subdir or a linked worktree, fails with `GitError::NotARepo` outside a working tree (bare repos
+included) and with `GitError::NoOrigin` when there's no `origin` remote. A relative local-path origin (e.g.
+`../origin.git`) is made absolute against the root, so it can be cloned from anywhere.
+
 `ClonedRepo` keeps the clone's `Auth` in memory (never on disk, and redacted from `Debug`), so later operations reach
 `origin` with the same credentials.
 

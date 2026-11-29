@@ -20,6 +20,7 @@ mod commit;
 mod error;
 mod grit;
 mod identity;
+mod local_repo;
 mod options;
 mod remote_url;
 mod ssh_agent;
@@ -37,6 +38,7 @@ pub use commit::GitCommit;
 pub use error::GitError;
 pub use grit::Grit;
 pub use identity::Identity;
+pub use local_repo::LocalRepo;
 pub use options::CloneOptions;
 pub use worktree::Worktree;
 
@@ -68,6 +70,24 @@ impl Git {
     validate(options).await?;
     delegate_git!(self.clone_repo(options).await)?;
     Ok(ClonedRepo::new(self.clone(), options))
+  }
+
+  /// Finds the git repository checked out at, or above, `dir` & reads its `origin` remote, without changing it.
+  ///
+  /// A relative `dir` is taken from the current dir. Works from a subdir of the working tree, & in a linked
+  /// worktree.
+  ///
+  /// # Errors
+  ///
+  /// - [`GitError::NotARepo`] when `dir` is not inside a working tree.
+  /// - [`GitError::NoOrigin`] when the repository has no `origin` remote.
+  /// - Another [`GitError`] when `dir` does not exist or the repository cannot be read.
+  pub async fn discover_local(&self, dir: &Path) -> Result<LocalRepo, GitError> {
+    let dir = std::path::absolute(dir)?;
+    if !tokio::fs::metadata(&dir).await?.is_dir() {
+      return Err(GitError::NotARepo { path: dir });
+    }
+    delegate_git!(self.discover_local(&dir).await)
   }
 }
 

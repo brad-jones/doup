@@ -6,5 +6,4 @@ platform:
     repository: brad-jones/doup
 
 ecosystems:
-  - use: doup:ecosystem-plugin-doup@0.1.0
   - use: doup:ecosystem-plugin-cargo@0.1.0

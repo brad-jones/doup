@@ -1,10 +1,10 @@
 use crate::auth::basic_auth_header;
 use crate::remote_url::{RemoteUrl, redact};
 use crate::ssh_agent::SshAgent;
-use crate::{Auth, CloneOptions, ClonedRepo, GitBackend, GitCommit, GitError, RemoteTips, Worktree};
+use crate::{Auth, CloneOptions, ClonedRepo, GitBackend, GitCommit, GitError, LocalRepo, RemoteTips, Worktree};
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -21,6 +21,38 @@ impl GitBackend for GitCli {
     let result = run(invocation, |stderr| classify_clone_failure(options, stderr)).await;
     drop(agent);
     result.map(drop)
+  }
+
+  async fn discover_local(&self, dir: &Path) -> Result<LocalRepo, GitError> {
+    let at = |dir: &Path, args: &[&str]| Invocation {
+      args: args.iter().map(Into::into).collect(),
+      envs: Vec::new(),
+      current_dir: Some(dir.to_path_buf()),
+      stdin: None,
+    };
+    let not_a_repo = |stderr: &str| {
+      let stderr = stderr.to_ascii_lowercase();
+      ["not a git repository", "must be run in a work tree", "cannot use bare repository"]
+        .iter()
+        .any(|message| stderr.contains(message))
+        .then(|| GitError::NotARepo { path: dir.to_path_buf() })
+    };
+    let root = run(at(dir, &["rev-parse", "--show-toplevel"]), not_a_repo).await?;
+    // Empty, rather than an error, inside a bare repository's dir on some versions of git.
+    let root = PathBuf::from(String::from_utf8_lossy(&root).trim_end_matches(['\r', '\n']));
+    if root.as_os_str().is_empty() {
+      return Err(GitError::NotARepo { path: dir.to_path_buf() });
+    }
+    let origin = match run(at(&root, &["config", "--get", "remote.origin.url"]), |_| None).await {
+      Ok(stdout) => String::from_utf8_lossy(&stdout).trim_end_matches(['\r', '\n']).to_owned(),
+      // `--get` exits 1, saying nothing, when the key is not set.
+      Err(GitError::CommandFailed { status, .. }) if status.code() == Some(1) => String::new(),
+      Err(err) => return Err(err),
+    };
+    if origin.is_empty() {
+      return Err(GitError::NoOrigin { path: root });
+    }
+    Ok(LocalRepo::new(root, origin))
   }
 
   async fn list_remote_branches(&self, repo: &ClonedRepo) -> Result<Vec<String>, GitError> {

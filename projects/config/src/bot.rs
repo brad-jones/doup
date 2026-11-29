@@ -1,5 +1,5 @@
 use super::ConfigError;
-use super::file::ConfigFile;
+use super::file::{ConfigFile, Loaded, load_with_env};
 use jsonschema::ValidationError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::Error as _};
 use serde_json::Value;
@@ -70,6 +70,28 @@ impl ConfigFile for DoupBotConfigFile {
     }
     Ok(())
   }
+}
+
+impl DoupBotConfigFile {
+  /// Like [`ConfigFile::load`], but a config with no repos is fine when no config file is found, rather than a schema
+  /// error. So the file is optional, while `DOUP_BOT_*` env vars (eg: the git backend) still apply. For running doup
+  /// against a local repo, which needs no repos.
+  pub fn load_or_default(start_dir: Option<&Path>, env_prefix: Option<&str>) -> Result<Loaded<Self>, ConfigError> {
+    load_or_default_with_env(start_dir, crate::env::env_value(Self::ENV_PREFIX, env_prefix)?)
+  }
+}
+
+/// [`DoupBotConfigFile::load_or_default`] with the env supplied by the caller, see [`crate::file::load_with_env`].
+fn load_or_default_with_env(start_dir: Option<&Path>, env: Value) -> Result<Loaded<DoupBotConfigFile>, ConfigError> {
+  if env.get("repos").is_some() || DoupBotConfigFile::locate_file(start_dir)?.is_some() {
+    return load_with_env(start_dir, env);
+  }
+  // The schema demands a repo, so one stands in while the env is validated & is then dropped.
+  let mut merged = serde_json::json!({ "repos": [{ "origin": "https://localhost/placeholder.git" }] });
+  crate::env::merge(&mut merged, env);
+  let mut merged = DoupBotConfigFile::validated(merged, None)?;
+  merged.repos.clear();
+  Ok(Loaded { file: None, merged })
 }
 
 /// Reads the key file at `key_path`, returning the path it was found at and its contents.
@@ -589,5 +611,25 @@ repos:
     let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), env).unwrap();
     assert!(loaded.file.is_none());
     assert_eq!(loaded.merged.repos[0].origin, "https://github.com/c/d.git");
+  }
+
+  #[test]
+  fn load_or_default_needs_no_file_or_repos() {
+    let dir = TempDir::new().unwrap();
+    let loaded = load_or_default_with_env(Some(dir.path()), env(&[("DOUP_BOT_GIT_BACKEND", "grit")])).unwrap();
+    assert!(loaded.file.is_none());
+    assert!(loaded.merged.repos.is_empty());
+    assert_eq!(loaded.merged.git_backend, GitBackendKind::Grit);
+
+    // The env is still validated.
+    let err = load_or_default_with_env(Some(dir.path()), env(&[("DOUP_BOT_NOPE", "x")])).unwrap_err();
+    assert!(matches!(err, ConfigError::Schema(_)), "{err:?}");
+    let repos = env(&[("DOUP_BOT_REPOS__0__ORIGIN", "https://github.com/c/d.git")]);
+    assert_eq!(load_or_default_with_env(Some(dir.path()), repos).unwrap().merged.repos.len(), 1);
+
+    // As is a file, when one is found.
+    dir.child("doupbot.yaml").write_str("repos: []\n").unwrap();
+    let err = load_or_default_with_env(Some(dir.path()), env(&[])).unwrap_err();
+    assert!(matches!(err, ConfigError::File { .. }), "{err:?}");
   }
 }

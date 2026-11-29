@@ -1,5 +1,6 @@
-use crate::{CloneOptions, ClonedRepo, GitCommit, GitError, Worktree};
+use crate::{CloneOptions, ClonedRepo, GitCommit, GitError, LocalRepo, Worktree};
 use std::future::Future;
+use std::path::Path;
 
 /// What `origin` says about its default branch and, optionally, one other branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,15 @@ pub trait GitBackend: Send + Sync {
   ///
   /// Returns a [`GitError`] when `options` are invalid or the clone fails.
   fn clone_repo(&self, options: &CloneOptions) -> impl Future<Output = Result<(), GitError>> + Send;
+
+  /// Finds the working tree containing the existing dir `dir` & reads its `origin` remote's URL, like `git -C <dir>
+  /// rev-parse --show-toplevel` then `git config --get remote.origin.url`. Changes nothing.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`GitError::NotARepo`] when `dir` is not in a working tree (including a bare repository's dir),
+  /// [`GitError::NoOrigin`] when it has no `origin` remote, or another [`GitError`] when it cannot be read.
+  fn discover_local(&self, dir: &Path) -> impl Future<Output = Result<LocalRepo, GitError>> + Send;
 
   /// Lists the short names of the branches on `repo`'s `origin` remote, in any order.
   ///

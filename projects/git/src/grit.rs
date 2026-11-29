@@ -1,6 +1,6 @@
 use crate::remote_url::{RemoteUrl, redact};
 use crate::ssh_agent::SshAgent;
-use crate::{Auth, CloneOptions, ClonedRepo, GitBackend, GitCommit, GitError, RemoteTips, Worktree};
+use crate::{Auth, CloneOptions, ClonedRepo, GitBackend, GitCommit, GitError, LocalRepo, RemoteTips, Worktree};
 use grit_lib::config::ConfigSet;
 use grit_lib::config::environment::{ConfigOverride, Environment, RepositoryOptions};
 use grit_lib::error::{Error, RemoteUnreadableReason};
@@ -21,12 +21,12 @@ use grit_lib::remote::transport_path::resolve_local_remote_git_dir;
 use grit_lib::remote::{
   DEFAULT_REMOTE, HttpClientFactory, ListRefsOptions, Remote, RemoteError, RemoteRef, RemoteUrl as GritRemoteUrl,
 };
-use grit_lib::repo::Repository;
+use grit_lib::repo::{Repository, RepositoryError};
 use grit_lib::revwalk::{ResolveOptions, RevWalkListOptions};
 use grit_lib::worktree::{AddLinkedWorktreeOptions, WorktreeBranch};
 use std::io::ErrorKind;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use url::Url;
 
 /// Performs Git operations in-process with grit, without needing a `git` executable.
@@ -46,6 +46,11 @@ impl GitBackend for Grit {
     let result = tokio::task::spawn_blocking(move || clone_blocking(&options, ssh_command, &cancel)).await?;
     drop(agent);
     result
+  }
+
+  async fn discover_local(&self, dir: &Path) -> Result<LocalRepo, GitError> {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || discover_local_blocking(&dir)).await?
   }
 
   async fn list_remote_branches(&self, repo: &ClonedRepo) -> Result<Vec<String>, GitError> {
@@ -487,6 +492,24 @@ fn branch_commits_blocking(repo: &ClonedRepo, branch: &str) -> Result<Vec<GitCom
       GitCommit::parse(id.to_hex(), &object.data)
     })
     .collect()
+}
+
+fn discover_local_blocking(dir: &Path) -> Result<LocalRepo, GitError> {
+  let not_a_repo = || GitError::NotARepo { path: dir.to_path_buf() };
+  // hygiene: embedder boundary, so the user's own Git setup applies like it does for git itself.
+  let options = RepositoryOptions::with_environment(Environment::capture_process());
+  let git_repo = match Repository::discover(Some(dir), &options) {
+    Ok(git_repo) => git_repo,
+    Err(Error::Repository(RepositoryError::NotARepository(_) | RepositoryError::ForbiddenBareRepository { .. })) => {
+      return Err(not_a_repo());
+    }
+    Err(err) => return Err(GitError::Grit(err)),
+  };
+  let root = git_repo.work_tree().ok_or_else(not_a_repo)?.to_path_buf();
+  match git_repo.config().get("remote.origin.url").map_err(GitError::Grit)? {
+    Some(origin) if !origin.is_empty() => Ok(LocalRepo::new(root, origin)),
+    _ => Err(GitError::NoOrigin { path: root }),
+  }
 }
 
 /// Opens the clone, with credentials ready for any request it makes to `origin`.

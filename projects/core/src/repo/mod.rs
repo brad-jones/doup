@@ -18,16 +18,18 @@ use futures::future::{join_all, try_join_all};
 use shared_repo::SharedRepo;
 use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tracing::{Instrument, debug, error, info, info_span, warn};
 
 /// Everything needed to update one of the bot's repos.
 pub(crate) struct RepoJob<L> {
-  /// The repo's position in the bot config, which scopes its env overrides.
-  pub(crate) index: usize,
   pub(crate) repo: DoupBotRepo,
+  /// Layered over `DOUP_REPO_*` when loading the repo's config, eg: `DOUP_REPO_0`.
+  pub(crate) env_scope: Option<String>,
+  /// Where the repo's config, lock file & module plugins are read from, as they are, instead of the clone.
+  pub(crate) config_dir: Option<PathBuf>,
   pub(crate) origin: String,
   pub(crate) git: Git,
   pub(crate) plugins: Arc<L>,
@@ -60,6 +62,15 @@ impl<L: PluginLoader> RepoJob<L> {
 
   async fn update(&self, report: &mut RepoReport) -> Result<(), RepoError> {
     let auth = clone_auth(&self.repo)?;
+    // Loaded before cloning, so a mistake in a local config fails fast.
+    let local = match &self.config_dir {
+      Some(dir) => {
+        info!(path = %dir.display(), "loading config from the local repo");
+        Some(self.load_config(dir)?)
+      }
+      None => None,
+    };
+
     // Deleted when dropped, which takes the clone & every worktree in it along.
     let dir = tempfile::Builder::new().prefix("doup-repo-").tempdir().map_err(RepoError::TempDir)?;
     let workspace = dir.path();
@@ -71,10 +82,10 @@ impl<L: PluginLoader> RepoJob<L> {
     info!(path = %workspace.display(), "cloning");
     let repo = SharedRepo::new(self.git.clone_repo(&options).await.map_err(|err| RepoError::Clone(err.into()))?);
 
-    let env_prefix = DoupRepoConfigFile::repo_env_prefix(self.index);
-    let loaded = DoupRepoConfigFile::load(Some(workspace), Some(&env_prefix)).map_err(RepoError::Config)?;
-    let context = load_context(loaded.file.as_ref(), workspace)?;
-    let config = loaded.merged;
+    let (config, context) = match local {
+      Some(local) => local,
+      None => self.load_config(workspace)?,
+    };
 
     // Bounds this repo's concurrent plugin calls.
     let plugin_permits = Semaphore::new(self.plugin_calls.get());
@@ -100,6 +111,13 @@ impl<L: PluginLoader> RepoJob<L> {
       }
     };
     Ok(())
+  }
+
+  /// Loads the repo's doup config from `dir`, along with where its plugins are found.
+  fn load_config(&self, dir: &Path) -> Result<(DoupRepoConfigFile, LoadContext), RepoError> {
+    let loaded = DoupRepoConfigFile::load(Some(dir), self.env_scope.as_deref()).map_err(RepoError::Config)?;
+    let context = load_context(loaded.file.as_ref(), dir)?;
+    Ok((loaded.merged, context))
   }
 
   async fn load_plugins(
@@ -248,8 +266,8 @@ fn planned(action: &Action) -> ActionOutcome {
   }
 }
 
-/// Where the plugins of the repo cloned to `workspace` are found: relative module paths in the workspace &
-/// package plugins pinned by the `doup.lock` next to its config file. A missing lock file is treated as
+/// Where the plugins of the repo in `workspace` (a clone or a local checkout) are found: relative module paths in the
+/// workspace & package plugins pinned by the `doup.lock` next to its config file. A missing lock file is treated as
 /// empty, so only package plugins that need it fail.
 fn load_context(file: Option<&DoupRepoConfigFile>, workspace: &Path) -> Result<LoadContext, RepoError> {
   let lock_file = file.and_then(DoupRepoConfigFile::lock_path).unwrap_or_else(|| workspace.join(LOCK_FILE_NAME));
@@ -258,7 +276,7 @@ fn load_context(file: Option<&DoupRepoConfigFile>, workspace: &Path) -> Result<L
   Ok(LoadContext {
     search_dirs: vec![workspace.to_path_buf()],
     lock: Arc::new(lock),
-    // Relative to the repo, as the clone is temporary.
+    // Relative to the repo, as the clone is temporary & the same file is in the local checkout.
     lock_file: lock_file.strip_prefix(workspace).map(Path::to_path_buf).unwrap_or(lock_file),
   })
 }

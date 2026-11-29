@@ -52,6 +52,12 @@ pub enum GitError {
   #[error("remote branch '{branch}' changed since it was last seen, so it was not overwritten")]
   StaleLease { branch: String },
 
+  #[error("'{}' is not inside a git repository's working tree", path.display())]
+  NotARepo { path: PathBuf },
+
+  #[error("the git repository at '{}' has no 'origin' remote", path.display())]
+  NoOrigin { path: PathBuf },
+
   #[error("destination '{}' already exists and is not an empty directory", path.display())]
   DestinationNotEmpty { path: PathBuf },
 

@@ -771,6 +771,68 @@ macro_rules! backend_contract_tests {
         let err = repo.delete_remote_branch("a..b").await.unwrap_err();
         assert!(matches!(err, GitError::InvalidBranch { .. }), "{err:?}");
       }
+
+      async fn discover(dir: &std::path::Path) -> Result<crate::LocalRepo, GitError> {
+        Git::new($backend).discover_local(dir).await
+      }
+
+      fn canonical(path: &std::path::Path) -> std::path::PathBuf {
+        std::fs::canonicalize(path).unwrap()
+      }
+
+      fn run_git(cwd: &std::path::Path, args: &[&str]) {
+        let output = std::process::Command::new("git").current_dir(cwd).args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+      }
+
+      #[tokio::test]
+      async fn discovers_a_local_repo_from_a_subdir() {
+        let fixture = Fixture::new();
+        clone(CloneOptions::new(&fixture.url, fixture.path("clone"))).await.unwrap();
+        let sub = fixture.path("clone").join("a/b");
+        std::fs::create_dir_all(&sub).unwrap();
+        for dir in [fixture.path("clone"), sub] {
+          let local = discover(&dir).await.unwrap();
+          assert_eq!(canonical(local.root()), canonical(&fixture.path("clone")), "{dir:?}");
+          assert_eq!(local.origin(), fixture.url, "{dir:?}");
+        }
+      }
+
+      #[tokio::test]
+      async fn discovers_a_linked_worktree() {
+        let fixture = Fixture::new();
+        clone(CloneOptions::new(&fixture.url, fixture.path("clone"))).await.unwrap();
+        run_git(&fixture.path("clone"), &["worktree", "add", "-q", "--detach", "../linked"]);
+        let local = discover(&fixture.path("linked")).await.unwrap();
+        assert_eq!(canonical(local.root()), canonical(&fixture.path("linked")));
+        assert_eq!(local.origin(), fixture.url);
+      }
+
+      #[tokio::test]
+      async fn resolves_a_relative_local_origin() {
+        let fixture = Fixture::new();
+        run_git(&fixture.path("src"), &["remote", "add", "origin", "../origin.git"]);
+        let local = discover(&fixture.path("src")).await.unwrap();
+        assert_eq!(canonical(std::path::Path::new(local.origin())), canonical(&fixture.path("origin.git")));
+      }
+
+      #[tokio::test]
+      async fn reports_a_local_repo_without_an_origin() {
+        let fixture = Fixture::new();
+        let err = discover(&fixture.path("src")).await.unwrap_err();
+        assert!(matches!(&err, GitError::NoOrigin { path } if canonical(path) == canonical(&fixture.path("src"))));
+      }
+
+      #[tokio::test]
+      async fn reports_a_dir_outside_any_working_tree() {
+        let fixture = Fixture::new();
+        for dir in [fixture.path("origin.git"), fixture.path("gitconfig")] {
+          let err = discover(&dir).await.unwrap_err();
+          assert!(matches!(err, GitError::NotARepo { .. }), "{dir:?}: {err:?}");
+        }
+        let err = discover(&fixture.path("missing")).await.unwrap_err();
+        assert!(matches!(err, GitError::Io(_)), "{err:?}");
+      }
     }
   };
 }

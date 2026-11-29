@@ -22,3 +22,21 @@ subtract, multiply, divide) just so Brad can get an understanding for how to str
 the project.
 
 The obvious intention is to eventually completely replace this with a full-fledged dependency updater bot.
+
+## Trying out a config locally
+
+`doup update --local [DIR]` runs doup against the repo you have checked out (DIR defaults to the current dir), rather
+than the repos in a bot config. Your `doup.yaml` & `doup.lock` are read as they are, uncommitted changes included, while
+dependencies are updated from a fresh clone of the repo's `origin` default branch. Your checkout is never touched. Git
+uses your own credentials (credential helpers, ssh-agent, ...), so no bot config is needed.
+
+```sh
+# See what doup would do.
+DOUP_REPO_PLATFORM__WITH__GITHUB_TOKEN=$(gh auth token) doup update --local --dry-run
+
+# Do it: push branches & open, update or close pull requests.
+DOUP_REPO_PLATFORM__WITH__GITHUB_TOKEN=$(gh auth token) doup update --local
+```
+
+The token needs permission to manage pull requests (& the doup branches) of the repo. If the repo is also listed in a
+`doupbot.yaml`, that entry's `auth` is used for git instead.
