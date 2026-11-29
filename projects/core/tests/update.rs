@@ -283,6 +283,90 @@ macro_rules! update_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn inspects_branches_with_the_platform_when_it_can() {
+      let remote = std::sync::Arc::new(Remote::new());
+      let (plugins, platform, ecosystem) = FakePlugins::single();
+      let inspected = remote.clone();
+      platform.inspect_with(move |prefix| Ok(inspected.inspect_branches(prefix)));
+      ecosystem.set("serde", "1.0.0", versions("1.1.0", None));
+      assert_success(&updater(vec![remote.bot_repo()], &plugins).run().await);
+
+      let (merged, foreign) = ("doup/eco/next/merged-1234", "doup/eco/next/foreign-1234");
+      remote.branch_at(merged, "main");
+      remote.commit(foreign, "someone@example.com", "fix.txt", "a fix");
+      remote.commit("main", "dev@example.com", "README", "moved on");
+      let report = updater(vec![remote.bot_repo()], &plugins).run().await;
+      assert_success(&report);
+      assert!(
+        matches!(&only_repo(&report).actions()[..], [update, delete]
+          if matches!(update.action(), Action::UpdatePr { reason: UpdateReason::BehindDefaultBranch, .. })
+          && matches!(delete.action(), Action::DeleteBranch { branch, reason: DeleteReason::Orphaned } if branch == merged)),
+        "{:#?}",
+        summary(only_repo(&report))
+      );
+      assert!(remote.contains(&branch("serde", false), "main"));
+      assert_eq!(remote.branches(), [foreign, branch("serde", false).as_str(), "main"]);
+      assert_eq!(platform.inspected.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn trusts_the_platforms_inspection_over_git() {
+      let remote = std::sync::Arc::new(Remote::new());
+      let (plugins, platform, _ecosystem) = FakePlugins::single();
+      // Git would find no commits of its own on it, so delete it.
+      let merged = "doup/eco/next/merged-1234";
+      remote.branch_at(merged, "main");
+      let inspected = remote.clone();
+      platform.inspect_with(move |prefix| {
+        let mut branches = inspected.inspect_branches(prefix);
+        branches.branches[0].comparison.as_mut().unwrap().authors = vec!["someone@example.com".to_string()];
+        Ok(branches)
+      });
+
+      let report = updater(vec![remote.bot_repo()], &plugins).run().await;
+      assert_success(&report);
+      assert!(only_repo(&report).actions().is_empty(), "{:#?}", summary(only_repo(&report)));
+      assert!(remote.tip(merged).is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failing_platform_inspection_fails_the_repo_rather_than_falling_back() {
+      let remote = Remote::new();
+      let (plugins, platform, ecosystem) = FakePlugins::single();
+      ecosystem.set("serde", "1.0.0", versions("1.1.0", None));
+      platform.inspect_with(|_| Err(doup_plugin_host::PluginError::NoCacheDir));
+
+      let report = updater(vec![remote.bot_repo()], &plugins).run().await;
+      let repo = only_repo(&report);
+      assert!(matches!(repo.error(), Some(RepoError::InspectBranches(_))), "{:?}", repo.error());
+      assert!(platform.prs().is_empty());
+      assert_eq!(remote.branches(), ["main"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn never_deletes_a_branch_pushed_to_since_it_was_inspected() {
+      let remote = std::sync::Arc::new(Remote::new());
+      let (plugins, platform, _ecosystem) = FakePlugins::single();
+      let merged = "doup/eco/next/merged-1234";
+      remote.branch_at(merged, "main");
+      let inspected = remote.inspect_branches("doup/");
+      // Someone pushes to it after doup inspected it.
+      remote.commit(merged, "someone@example.com", "fix.txt", "a fix");
+      let tip = remote.tip(merged);
+      platform.inspect_with(move |_| Ok(inspected.clone()));
+
+      let report = updater(vec![remote.bot_repo()], &plugins).run().await;
+      let repo = only_repo(&report);
+      assert!(
+        matches!(&repo.actions()[..], [delete]
+          if matches!(delete.action(), Action::DeleteBranch { .. }) && matches!(delete.outcome(), ActionOutcome::Failed(_))),
+        "{:#?}",
+        summary(repo)
+      );
+      assert_eq!(remote.tip(merged), tip);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn applying_updates_is_limited_across_every_repo() {
       let (first, second) = (Remote::new(), Remote::with_plugins("./other-platform.wasm", ECOSYSTEM));
       let (mut plugins, platform, ecosystem) = FakePlugins::single();

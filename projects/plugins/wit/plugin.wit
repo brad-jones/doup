@@ -1,4 +1,4 @@
-package doup:plugin@0.1.1;
+package doup:plugin@0.2.0;
 
 /// Types shared by every plugin world.
 interface types {
@@ -27,6 +27,13 @@ interface types {
 
     /// Running a container through `host-api.run` failed.
     container,
+
+    /// The plugin does not implement an optional export.
+    ///
+    /// WIT has no optional exports, so every plugin must export every function of its world, but some
+    /// are documented as optional. A plugin that does not implement one returns this kind, from that
+    /// export only, & the host then does without it, eg: falls back to doing the work itself.
+    unsupported,
 
     /// Anything else.
     other,
@@ -177,6 +184,43 @@ world platform {
     version: string,
   }
 
+  /// How a branch differs from the default branch, see `inspect-branches`.
+  record branch-comparison {
+    /// The email address of the author of every commit on the branch that is not on the default branch,
+    /// sorted & free of duplicates. It must be complete: doup only rebuilds or deletes a branch whose
+    /// commits were all authored by doup, so a missing author risks losing someone else's work.
+    /// Empty when the branch has no commits of its own, eg: it was merged.
+    authors: list<string>,
+
+    /// Whether the branch does not contain the default branch's tip, ie: it is behind the default branch.
+    behind: bool,
+  }
+
+  /// One branch found by `inspect-branches`.
+  record remote-branch {
+    /// The full name of the branch, eg: `doup/cargo/next/serde-1a2b3c4d`, not `refs/heads/...`.
+    name: string,
+
+    /// The full hex id of the commit at the tip of the branch.
+    tip: string,
+
+    /// How the branch differs from the default branch, none when the platform can not compare them,
+    /// eg: their histories are unrelated. doup never touches a branch it can not compare.
+    comparison: option<branch-comparison>,
+  }
+
+  /// What `inspect-branches` found.
+  record remote-branches {
+    /// The name of the repository's default branch, eg: `main`.
+    default-branch: string,
+
+    /// The full hex id of the commit at the tip of the default branch, that every branch was compared to.
+    default-tip: string,
+
+    /// Every branch whose name starts with the requested prefix, in any order.
+    branches: list<remote-branch>,
+  }
+
   /// Called once, before any other export, with the repo config's `with` as a JSON object string.
   /// It has the repo config's top-level `with`, shared by every plugin, merged in, so keys the plugin
   /// does not know are meant for another plugin & must be ignored rather than rejected.
@@ -209,6 +253,16 @@ world platform {
 
   /// List all closed pull requests where their head branch exactly matches one of `head-branches`.
   export list-closed-prs: async func(head-branches: list<string>) -> result<list<pull-request>, guest-error>;
+
+  /// OPTIONAL: return an `unsupported` error to not implement it, & the host inspects the branches with
+  /// git instead, which is far slower as it fetches every branch, one at a time.
+  ///
+  /// Lists every branch whose name starts with `head-branch-prefix` (eg: `doup/`), with its tip & how it
+  /// differs from the default branch. doup uses this to decide whether a branch is safe to rebuild or
+  /// delete, so it must be accurate, see `branch-comparison`.
+  ///
+  /// A branch deleted while it is being inspected may be left out.
+  export inspect-branches: async func(head-branch-prefix: string) -> result<remote-branches, guest-error>;
 }
 
 world ecosystem {

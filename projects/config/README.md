@@ -97,6 +97,7 @@ concurrency: # optional, as is every limit in it
   repos: 4 # repos updated at once
   plugin_calls: 8 # plugin calls (version lookups, release notes, pull request changes) in flight at once, per repo
   apply_updates: 2 # dependency updates applied at once across every repo, these may run containers
+  git_operations: 4 # git operations reaching a repo's remote at once (fetches, pushes, branch deletions), per repo
 auth: # optional, used by every repo without an `auth` of its own
   https: # for repos with an https:// or http:// origin
     user: x-access-token

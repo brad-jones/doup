@@ -11,15 +11,16 @@ use doup_config::bot::{DoupBotRepo, DoupBotRepoAuth, HttpsAuth, RepoEnv, SshAuth
 use doup_config::file::ConfigFile;
 use doup_config::lock::{DoupLockFile, LOCK_FILE_NAME};
 use doup_config::repo::{DoupRepoConfigFile, DoupRepoPlugin};
-use doup_git::{Auth, CloneOptions, DOUP_BRANCH_PREFIX, Git, GitError, UpdateBranch};
+use doup_git::{Auth, CloneOptions, ClonedRepo, DOUP_BRANCH_PREFIX, Git, GitError, UpdateBranch};
 use doup_plugin_host::ecosystem_plugin::Dependency;
-use execute::Executor;
+use execute::{Executor, Permits};
 use futures::future::{join_all, try_join_all};
 use shared_repo::SharedRepo;
 use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use tokio::sync::Semaphore;
 use tracing::{Instrument, debug, error, info, info_span, warn};
@@ -38,6 +39,8 @@ pub(crate) struct RepoJob<L> {
   pub(crate) plugins: Arc<L>,
   pub(crate) dry_run: bool,
   pub(crate) plugin_calls: NonZeroUsize,
+  /// Bounds this repo's concurrent git operations that reach its remote.
+  pub(crate) git_operations: NonZeroUsize,
   /// Shared by every repo, as applying updates may run containers.
   pub(crate) apply_permits: Arc<Semaphore>,
 }
@@ -92,12 +95,14 @@ impl<L: PluginLoader> RepoJob<L> {
 
     // Bounds this repo's concurrent plugin calls.
     let plugin_permits = Semaphore::new(self.plugin_calls.get());
+    // Bounds this repo's concurrent git operations that reach `origin`.
+    let git_permits = Semaphore::new(self.git_operations.get());
 
     // Every plugin is loaded before any work starts, so a bad config or module fails fast.
     let plugins = self.load_plugins(&config, &context).await?;
     let dependencies = discover(&plugins, workspace).await?;
     let (candidates, protected_branches) = self.lookup_versions(&plugins, dependencies, &plugin_permits, report).await;
-    let observed = self.observe(&repo, &plugins.platform, candidates, protected_branches).await?;
+    let observed = self.observe(&repo, &plugins.platform, candidates, protected_branches, &git_permits).await?;
 
     let actions = reconcile(&observed.state);
     info!(count = actions.len(), "planned actions");
@@ -109,7 +114,8 @@ impl<L: PluginLoader> RepoJob<L> {
       // A dry run never reads the base branch, it's only needed to carry the actions out.
       None => actions.into_iter().map(|action| ActionReport { outcome: planned(&action), action }).collect(),
       Some(base_branch) => {
-        let executor = Executor::new(&repo, &plugins, &base_branch, &plugin_permits, &self.apply_permits, &actions);
+        let permits = Permits { plugins: &plugin_permits, apply: &self.apply_permits, git: &git_permits };
+        let executor = Executor::new(&repo, &plugins, &base_branch, &observed.tips, permits, &actions);
         executor.run(actions).await
       }
     };
@@ -204,6 +210,7 @@ impl<L: PluginLoader> RepoJob<L> {
     platform: &L::Platform,
     candidates: Vec<Candidate>,
     protected_branches: HashSet<String>,
+    git_permits: &Semaphore,
   ) -> Result<Observed, RepoError> {
     // Closed pull requests only matter when they're for an update that is available now.
     let candidate_branches: Vec<String> = candidates
@@ -227,8 +234,9 @@ impl<L: PluginLoader> RepoJob<L> {
       platform.list_closed_prs(&candidate_branches).await.map_err(|err| RepoError::ListClosedPrs(err.into()))
     };
     info!("looking for existing work");
-    let (inspected, open_prs, closed_prs) = tokio::try_join!(inspect_branches(repo), open_prs, closed_prs)?;
-    let InspectedBranches { default_branch, branches, head_statuses } = inspected;
+    let inspected = inspect_branches(platform, repo, git_permits);
+    let (inspected, open_prs, closed_prs) = tokio::try_join!(inspected, open_prs, closed_prs)?;
+    let InspectedBranches { default_branch, branches, head_statuses, tips } = inspected;
     let base_branch = (!self.dry_run).then_some(default_branch);
     info!(branches = branches.len(), open_prs = open_prs.len(), closed_prs = closed_prs.len(), "found existing work");
 
@@ -248,7 +256,7 @@ impl<L: PluginLoader> RepoJob<L> {
       head_status: HeadStatus::UpToDate,
     });
     let state = RepoState { candidates, prs: open.chain(closed).collect(), branches, protected_branches };
-    Ok(Observed { state, base_branch })
+    Ok(Observed { state, base_branch, tips })
   }
 }
 
@@ -257,6 +265,9 @@ struct Observed {
   state: RepoState,
   /// The branch pull requests are opened against, `None` on a dry run.
   base_branch: Option<String>,
+  /// The tip every doup branch was inspected at, the lease for rebuilding or deleting it. A branch without one
+  /// did not exist.
+  tips: HashMap<String, String>,
 }
 
 /// The outcome of an action that is not carried out.
@@ -317,58 +328,126 @@ struct InspectedBranches {
   branches: Vec<String>,
   /// The status of every doup branch.
   head_statuses: HashMap<String, HeadStatus>,
+  /// The tip every doup branch was inspected at, the lease for rebuilding or deleting it.
+  tips: HashMap<String, String>,
 }
 
-/// Lists the doup branches on `origin` that doup may rebuild or delete, along with the status of every doup branch.
+impl InspectedBranches {
+  fn new(default_branch: String) -> Self {
+    Self { default_branch, branches: Vec::new(), head_statuses: HashMap::new(), tips: HashMap::new() }
+  }
+
+  /// Records `branch` at `tip`, whose own commits were authored by `authors` (`None` when unknown), returning its
+  /// status, see [`classify`].
+  fn add(&mut self, branch: &str, tip: &str, authors: Option<&[String]>, behind: bool, identity: &str) -> HeadStatus {
+    let (only_doup, head_status) = classify(authors, behind, identity);
+    self.head_statuses.insert(branch.to_owned(), head_status);
+    self.tips.insert(branch.to_owned(), tip.to_owned());
+    if only_doup {
+      self.branches.push(branch.to_owned());
+    }
+    head_status
+  }
+}
+
+/// Whether only `identity` (doup) authored a branch's own commits, so it may be rebuilt or deleted, & its status.
+fn classify(authors: Option<&[String]>, behind: bool, identity: &str) -> (bool, HeadStatus) {
+  // A branch with no authors has no commits of its own (eg: it was merged), so it's safe to delete. Unknown authors
+  // could be anyone.
+  let only_doup = authors.is_some_and(|authors| authors.iter().all(|author| author == identity));
+  let head_status = match (only_doup, behind) {
+    (false, _) => HeadStatus::ForeignCommits,
+    (true, true) => HeadStatus::Behind,
+    (true, false) => HeadStatus::UpToDate,
+  };
+  (only_doup, head_status)
+}
+
+/// Lists the doup branches on `origin` that doup may rebuild or delete, along with the status & tip of every doup
+/// branch.
 ///
 /// A branch that someone other than doup has committed to is never returned, so it is never deleted, and its
 /// status is [`HeadStatus::ForeignCommits`], so it is never rebuilt.
 ///
-/// Every branch's tip comes from one listing of `origin`, but each branch still needs a fetch of its own, one
-/// after the other as they share the clone. So each one is logged (& shown as a spinner on a terminal).
-async fn inspect_branches(repo: &SharedRepo) -> Result<InspectedBranches, RepoError> {
-  repo
-    .locked(async {
-      let cloned = repo.get();
-      let mut branches = Vec::new();
-      let mut head_statuses = HashMap::new();
-      let heads = cloned.remote_heads().await.map_err(|err| RepoError::ListBranches(err.into()))?;
-      let doup_branches: Vec<&str> = heads.branches().filter(|branch| branch.starts_with(DOUP_BRANCH_PREFIX)).collect();
-      let total = doup_branches.len();
-      if total > 0 {
-        info!(count = total, "inspecting branches");
-      }
-      for (index, branch) in doup_branches.into_iter().enumerate() {
-        let span = info_span!("branch", name = %branch, indicatif.pb_show = tracing::field::Empty);
-        let started = Instant::now();
-        let status = match cloned.branch_status_at(branch, &heads).instrument(span.clone()).await {
-          Ok(status) => status,
-          // Deleted since it was listed, so there's nothing left to inspect.
-          Err(GitError::BranchNotFound { .. }) => continue,
-          Err(source) => return Err(RepoError::InspectBranch { branch: branch.to_owned(), source: source.into() }),
-        };
-        // A branch with no authors has no commits of its own (eg: it was merged), so it's safe to delete.
-        let only_doup = status.authors().iter().all(|author| author == cloned.identity().email());
-        let head_status = match (only_doup, status.is_behind()) {
-          (false, _) => HeadStatus::ForeignCommits,
-          (true, true) => HeadStatus::Behind,
-          (true, false) => HeadStatus::UpToDate,
-        };
-        info!(
-          parent: &span,
-          progress = %format_args!("{}/{total}", index + 1),
-          ?head_status,
-          elapsed_ms = started.elapsed().as_millis() as u64,
-          "inspected branch"
-        );
-        head_statuses.insert(branch.to_owned(), head_status);
-        if only_doup {
-          branches.push(branch.to_owned());
-        }
-      }
-      Ok(InspectedBranches { default_branch: heads.default_branch.clone(), branches, head_statuses })
-    })
-    .await
+/// The platform plugin is asked first, as it can answer for every branch at once. When it doesn't implement
+/// `inspect-branches`, every branch is fetched with git instead, into throwaway repos so they can be fetched
+/// concurrently (up to `git_permits`) without touching the clone. A real failure of the plugin is not hidden by
+/// falling back.
+async fn inspect_branches<P: Platform>(
+  platform: &P,
+  repo: &SharedRepo,
+  git_permits: &Semaphore,
+) -> Result<InspectedBranches, RepoError> {
+  let started = Instant::now();
+  let identity = repo.get().identity().email();
+  let remote =
+    platform.inspect_branches(DOUP_BRANCH_PREFIX).await.map_err(|err| RepoError::InspectBranches(err.into()))?;
+  let Some(remote) = remote else {
+    debug!("the platform plugin can't inspect branches, inspecting them with git");
+    return inspect_branches_with_git(repo.get(), identity, git_permits).await;
+  };
+
+  let mut inspected = InspectedBranches::new(remote.default_branch);
+  let doup_branches = remote.branches.iter().filter(|branch| branch.name.starts_with(DOUP_BRANCH_PREFIX));
+  for branch in doup_branches {
+    let comparison = branch.comparison.as_ref();
+    let authors = comparison.map(|comparison| comparison.authors.as_slice());
+    let behind = comparison.is_some_and(|comparison| comparison.behind);
+    let head_status = inspected.add(&branch.name, &branch.tip, authors, behind, identity);
+    debug!(branch = %branch.name, ?head_status, "inspected branch");
+  }
+  let elapsed_ms = started.elapsed().as_millis() as u64;
+  info!(count = inspected.tips.len(), elapsed_ms, "inspected branches with the platform plugin");
+  Ok(inspected)
+}
+
+/// [`inspect_branches`] with git: every tip comes from one listing of `origin`, then each branch is fetched into a
+/// throwaway repo, up to `git_permits` at once. Each is logged (& shown as a spinner on a terminal) to show progress.
+async fn inspect_branches_with_git(
+  cloned: &ClonedRepo,
+  identity: &str,
+  git_permits: &Semaphore,
+) -> Result<InspectedBranches, RepoError> {
+  let heads = {
+    let _permit = git_permits.acquire().await.ok();
+    cloned.remote_heads().await.map_err(|err| RepoError::ListBranches(err.into()))?
+  };
+  let doup_branches: Vec<&str> = heads.branches().filter(|branch| branch.starts_with(DOUP_BRANCH_PREFIX)).collect();
+  let total = doup_branches.len();
+  if total > 0 {
+    info!(count = total, "inspecting branches with git");
+  }
+
+  let done = AtomicUsize::new(0);
+  let (heads_ref, done) = (&heads, &done);
+  let statuses = try_join_all(doup_branches.into_iter().map(|branch| async move {
+    let _permit = git_permits.acquire().await.ok();
+    let span = info_span!("branch", name = %branch, indicatif.pb_show = tracing::field::Empty);
+    let started = Instant::now();
+    let status = match cloned.branch_status_isolated(branch, heads_ref).instrument(span.clone()).await {
+      Ok(status) => status,
+      // Deleted since it was listed, so there's nothing left to inspect.
+      Err(GitError::BranchNotFound { .. }) => return Ok(None),
+      Err(source) => return Err(RepoError::InspectBranch { branch: branch.to_owned(), source: source.into() }),
+    };
+    let progress = done.fetch_add(1, Ordering::Relaxed) + 1;
+    let (_, head_status) = classify(Some(status.authors()), status.is_behind(), identity);
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let progress = format_args!("{progress}/{total}");
+    info!(parent: &span, %progress, ?head_status, elapsed_ms, "inspected branch");
+    Ok(Some((branch, status)))
+  }))
+  .await?;
+
+  let mut inspected = InspectedBranches::new(heads.default_branch.clone());
+  for (branch, status) in statuses.into_iter().flatten() {
+    // The tip listed, not fetched: should the branch have moved in between, the lease fails rather than letting
+    // doup overwrite commits it never vetted.
+    if let Some(tip) = heads.branch_tips.get(branch) {
+      inspected.add(branch, tip, Some(status.authors()), status.is_behind(), identity);
+    }
+  }
+  Ok(inspected)
 }
 
 #[cfg(test)]

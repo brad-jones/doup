@@ -113,6 +113,11 @@
           "description": "The maximum number of dependency updates applied at once, across every repo. Applying an update may run containers, so this is kept low.",
           "$ref": "#/$defs/positiveInteger",
           "default": 2
+        },
+        "git_operations": {
+          "description": "The maximum number of git operations that reach a repo's remote (eg: fetching branches to inspect them, pushing updates, deleting branches) at once, per repo. Kept low so the remote doesn't rate limit doup.",
+          "$ref": "#/$defs/positiveInteger",
+          "default": 4
         }
       }
     },

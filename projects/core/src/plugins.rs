@@ -6,7 +6,7 @@
 use doup_config::lock::{DoupLockFile, LOCK_FILE_NAME};
 use doup_config::repo::DoupRepoPlugin;
 use doup_plugin_host::ecosystem_plugin::{Dependency, ReleaseNote, Versions};
-use doup_plugin_host::platform_plugin::{PullRequest, PullRequestContent};
+use doup_plugin_host::platform_plugin::{PullRequest, PullRequestContent, RemoteBranches};
 use doup_plugin_host::wkg::PackageClient;
 use doup_plugin_host::{EcosystemPlugin, ModuleResolver, PlatformPlugin, PluginError};
 use std::future::Future;
@@ -47,6 +47,17 @@ pub trait Platform: Send + Sync + 'static {
     &self,
     head_branches: &[String],
   ) -> impl Future<Output = Result<Vec<PullRequest>, PluginError>> + Send;
+
+  /// Lists every branch starting with `head_branch_prefix`, with its tip & how it differs from the default branch.
+  ///
+  /// Optional: `None` when the platform does not implement it, the default, & doup inspects the branches with git.
+  fn inspect_branches(
+    &self,
+    head_branch_prefix: &str,
+  ) -> impl Future<Output = Result<Option<RemoteBranches>, PluginError>> + Send {
+    let _ = head_branch_prefix;
+    async { Ok(None) }
+  }
 }
 
 /// A package ecosystem, whose dependencies doup updates. See the `ecosystem` world in the WIT for the contract.
@@ -173,6 +184,14 @@ impl Platform for PlatformPlugin {
   async fn list_closed_prs(&self, head_branches: &[String]) -> Result<Vec<PullRequest>, PluginError> {
     PlatformPlugin::list_closed_prs(self, head_branches).await
   }
+
+  async fn inspect_branches(&self, head_branch_prefix: &str) -> Result<Option<RemoteBranches>, PluginError> {
+    match PlatformPlugin::inspect_branches(self, head_branch_prefix).await {
+      Ok(branches) => Ok(Some(branches)),
+      Err(err) if err.is_unsupported() => Ok(None),
+      Err(err) => Err(err),
+    }
+  }
 }
 
 impl Ecosystem for EcosystemPlugin {
@@ -230,6 +249,13 @@ impl<T: Platform> Platform for Arc<T> {
     head_branches: &[String],
   ) -> impl Future<Output = Result<Vec<PullRequest>, PluginError>> + Send {
     T::list_closed_prs(self, head_branches)
+  }
+
+  fn inspect_branches(
+    &self,
+    head_branch_prefix: &str,
+  ) -> impl Future<Output = Result<Option<RemoteBranches>, PluginError>> + Send {
+    T::inspect_branches(self, head_branch_prefix)
   }
 }
 

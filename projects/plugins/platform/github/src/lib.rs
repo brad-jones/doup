@@ -9,8 +9,10 @@ mod bindings {
 }
 
 use bindings::*;
+use branches::{Comparing, Outcome};
 use error::GithubError;
 
+mod branches;
 mod config;
 mod error;
 mod graphql;
@@ -83,6 +85,66 @@ impl Guest for DoupPlatformPluginGithub {
     }
     Ok(pull_requests)
   }
+
+  async fn inspect_branches(head_branch_prefix: String) -> Result<RemoteBranches, GuestError> {
+    let (owner, name) = config::get()?.owner_and_name();
+    let listing = branches::Listing::new(&head_branch_prefix);
+    let mut listed = Vec::new();
+    let mut cursor = None;
+    let (default_branch, listed_default_tip) = loop {
+      let data = http::graphql(&branches::heads_query(owner, name, &listing, cursor.as_deref())).await?;
+      let page = branches::parse_heads(data, &listing)?;
+      listed.extend(page.branches);
+      match page.next_cursor {
+        Some(next) => cursor = Some(next),
+        None => break (page.default_branch, page.default_tip),
+      }
+    };
+
+    let mut default_tip = None;
+    let mut inspected = Vec::with_capacity(listed.len());
+    for chunk in listed.chunks(branches::BRANCHES_PER_QUERY) {
+      let names: Vec<String> = chunk.iter().map(|(branch, _)| branch.clone()).collect();
+      let query = branches::compare_query(owner, name, &names);
+      let (data, gone) = http::graphql_with(&query, branches::is_gone_branch).await?;
+      let (compared_to, compared) = branches::parse_compares(data, &gone, names.len())?;
+      // The branches were compared to this tip, which may be newer than the listed one.
+      default_tip.get_or_insert(compared_to);
+      for ((branch, listed_tip), compared) in chunk.iter().zip(compared) {
+        let (tip, comparison) = match compared {
+          Outcome::Gone => continue,
+          Outcome::Incomparable => (listed_tip.clone(), None),
+          Outcome::Compared(comparing) => match all_commits(owner, name, branch, comparing).await? {
+            None => continue,
+            Some(comparing) => {
+              let tip = comparing.tip.clone().unwrap_or_else(|| listed_tip.clone());
+              let behind = comparing.behind;
+              (tip, comparing.authors().map(|authors| BranchComparison { authors, behind }))
+            }
+          },
+        };
+        inspected.push(RemoteBranch { name: branch.clone(), tip, comparison });
+      }
+    }
+    Ok(RemoteBranches { default_branch, default_tip: default_tip.unwrap_or(listed_default_tip), branches: inspected })
+  }
+}
+
+/// Fetches the rest of `branch`'s compared commits, `None` when the branch was deleted meanwhile.
+async fn all_commits(
+  owner: &str,
+  name: &str,
+  branch: &str,
+  mut comparing: Comparing,
+) -> Result<Option<Comparing>, GithubError> {
+  while let Some(cursor) = comparing.next_cursor.clone() {
+    let query = branches::commits_query(owner, name, branch, &cursor);
+    let (data, _) = http::graphql_with(&query, branches::is_gone_branch).await?;
+    if !comparing.add_page(data)? {
+      return Ok(None);
+    }
+  }
+  Ok(Some(comparing))
 }
 
 export!(DoupPlatformPluginGithub);

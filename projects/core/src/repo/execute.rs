@@ -19,14 +19,24 @@ use tracing::{Instrument, debug, error, info, info_span, warn};
 /// Identifies a dependency's release notes: its ecosystem plugin, name, registry & the version fetched up to.
 type NotesKey = (String, String, Option<String>, String);
 
+/// Bounds how much of each kind of work runs at once.
+#[derive(Clone, Copy)]
+pub(super) struct Permits<'a> {
+  /// This repo's concurrent plugin calls.
+  pub(super) plugins: &'a Semaphore,
+  /// The concurrent `apply_updates` calls of every repo.
+  pub(super) apply: &'a Semaphore,
+  /// This repo's concurrent git operations that reach `origin`, ie: pushes & branch deletions.
+  pub(super) git: &'a Semaphore,
+}
+
 pub(super) struct Executor<'a, P, E> {
   repo: &'a SharedRepo,
   plugins: &'a Plugins<P, E>,
   base_branch: &'a str,
-  /// Bounds this repo's concurrent plugin calls.
-  plugin_permits: &'a Semaphore,
-  /// Bounds the concurrent `apply_updates` calls of every repo.
-  apply_permits: &'a Semaphore,
+  /// The tip every doup branch was inspected at, the lease for rebuilding or deleting it.
+  tips: &'a HashMap<String, String>,
+  permits: Permits<'a>,
   /// Release notes are fetched at most once per dependency, by whichever of its pull requests gets there first.
   notes: HashMap<NotesKey, OnceCell<Option<Vec<ReleaseNote>>>>,
 }
@@ -36,13 +46,13 @@ impl<'a, P: Platform, E: Ecosystem> Executor<'a, P, E> {
     repo: &'a SharedRepo,
     plugins: &'a Plugins<P, E>,
     base_branch: &'a str,
-    plugin_permits: &'a Semaphore,
-    apply_permits: &'a Semaphore,
+    tips: &'a HashMap<String, String>,
+    permits: Permits<'a>,
     actions: &[Action],
   ) -> Self {
     let notes =
       actions.iter().filter_map(Action::pushes_update).map(|update| (notes_key(update), OnceCell::new())).collect();
-    Self { repo, plugins, base_branch, plugin_permits, apply_permits, notes }
+    Self { repo, plugins, base_branch, tips, permits, notes }
   }
 
   /// Carries out `actions`, returning each with its outcome, in the order given.
@@ -77,19 +87,25 @@ impl<'a, P: Platform, E: Ecosystem> Executor<'a, P, E> {
       outcomes[index] = Some(outcome);
     }
 
-    // Git runs one operation at a time anyway, see `SharedRepo`.
-    for (index, action) in actions.iter().enumerate() {
+    // Concurrently, as nothing but the push of each deletion reaches the clone's remote.
+    let failed_closes = &failed_closes;
+    let deletes = actions.iter().enumerate().filter_map(|(index, action)| {
       let Action::DeleteBranch { branch, reason } = action else {
-        continue;
+        return None;
       };
-      let outcome = match reason {
-        // Deleting the branch would close the pull request without the comment explaining why.
-        DeleteReason::PrClosing { number } if failed_closes.contains(number) => {
-          warn!(%branch, "not deleting the branch, as closing its pull request failed");
-          ActionOutcome::NotAttempted
+      let delete = async move {
+        match reason {
+          // Deleting the branch would close the pull request without the comment explaining why.
+          DeleteReason::PrClosing { number } if failed_closes.contains(number) => {
+            warn!(%branch, "not deleting the branch, as closing its pull request failed");
+            ActionOutcome::NotAttempted
+          }
+          _ => self.report(self.delete_branch(branch)).await,
         }
-        _ => self.report(self.delete_branch(branch)).instrument(span(action)).await,
       };
+      Some(indexed(index, delete.instrument(span(action))))
+    });
+    for (index, outcome) in join_all(deletes).await {
       outcomes[index] = Some(outcome);
     }
 
@@ -128,7 +144,7 @@ impl<'a, P: Platform, E: Ecosystem> Executor<'a, P, E> {
     pushed?;
 
     let content = content::pr_content(self.base_branch, update, notes.as_deref(), reason);
-    let _permit = self.plugin_permits.acquire().await.ok();
+    let _permit = self.permits.plugins.acquire().await.ok();
     let platform = &self.plugins.platform;
     let pr = match existing {
       None => platform.create_pr(&branch, &content).await.map_err(|err| ActionError::CreatePr(err.into()))?,
@@ -141,12 +157,20 @@ impl<'a, P: Platform, E: Ecosystem> Executor<'a, P, E> {
   }
 
   /// Applies `update` to a fresh checkout of the default branch, commits it to `branch` & pushes it to `origin`.
+  ///
+  /// Only the local steps (adding the worktree, committing & removing it) take the clone's lock, see
+  /// [`SharedRepo`]. The push, the only step to reach `origin`, takes a git permit instead.
   async fn push_branch(&self, ecosystem: &E, update: &PlannedUpdate, branch: &str) -> Result<(), ActionError> {
     let checkout = |source| ActionError::Checkout { branch: branch.to_string(), source: Box::new(source) };
-    let worktree = self.repo.locked(self.repo.get().worktree_add(branch)).await.map_err(checkout)?;
+    // The branch is always rebuilt from the default branch, so it is force pushed, even for a new pull request: the
+    // branch may already exist on `origin` (eg: that of a closed pull request, or a previous run pushed it but failed
+    // to open the pull request), and a fast-forward only push would be rejected. The lease, the tip the branch was
+    // inspected at (or that it didn't exist), stops us clobbering anything pushed since it was vetted.
+    let lease = self.tips.get(branch).map(String::as_str);
+    let worktree = self.repo.locked(self.repo.get().worktree_add_at(branch, lease)).await.map_err(checkout)?;
 
     {
-      let _permit = self.apply_permits.acquire().await.ok();
+      let _permit = self.permits.apply.acquire().await.ok();
       debug!(path = %worktree.path().display(), "applying the update");
       let (dependency, version) = (&update.dependency, &update.target.version);
       ecosystem
@@ -156,20 +180,12 @@ impl<'a, P: Platform, E: Ecosystem> Executor<'a, P, E> {
     }
 
     let message = content::commit_message(update);
-    self
-      .repo
-      .locked(async {
-        worktree.commit(&message).await.map_err(|err| ActionError::Commit(err.into()))?;
-        // The branch is always rebuilt from the default branch, so it is force pushed, even for a new pull
-        // request: the branch may already exist on `origin` (eg: that of a closed pull request, or a previous
-        // run pushed it but failed to open the pull request), and a fast-forward only push would be rejected.
-        // The lease (origin's tip when the worktree was added) still stops us clobbering concurrent pushes.
-        worktree
-          .push_force()
-          .await
-          .map_err(|source| ActionError::Push { branch: branch.to_string(), source: source.into() })
-      })
-      .await?;
+    self.repo.locked(worktree.commit(&message)).await.map_err(|err| ActionError::Commit(err.into()))?;
+    {
+      let _permit = self.permits.git.acquire().await.ok();
+      let pushed = worktree.push_force().await;
+      pushed.map_err(|source| ActionError::Push { branch: branch.to_string(), source: source.into() })?;
+    }
     debug!("pushed the update");
 
     // Everything that matters has been pushed, and the worktree is cleaned up with the clone regardless.
@@ -188,7 +204,7 @@ impl<'a, P: Platform, E: Ecosystem> Executor<'a, P, E> {
     };
     cell
       .get_or_init(|| async {
-        let _permit = self.plugin_permits.acquire().await.ok();
+        let _permit = self.permits.plugins.acquire().await.ok();
         match ecosystem.fetch_release_notes(&update.dependency, &key.3).await {
           Ok(notes) => {
             debug!(count = notes.len(), "fetched release notes");
@@ -205,7 +221,7 @@ impl<'a, P: Platform, E: Ecosystem> Executor<'a, P, E> {
 
   async fn close_pr(&self, number: PrNumber, reason: &CloseReason) -> Result<Option<String>, ActionError> {
     let comment = content::close_comment(reason);
-    let _permit = self.plugin_permits.acquire().await.ok();
+    let _permit = self.permits.plugins.acquire().await.ok();
     let pr = self
       .plugins
       .platform
@@ -215,8 +231,18 @@ impl<'a, P: Platform, E: Ecosystem> Executor<'a, P, E> {
     Ok(Some(pr.url))
   }
 
+  /// Deletes `branch` on `origin`, as long as it's still at the tip it was inspected at.
+  ///
+  /// Not under the clone's lock: inspecting never fetches into the clone, so it has no tracking ref for `branch`
+  /// to delete & the deletion never writes to it.
   async fn delete_branch(&self, branch: &str) -> Result<Option<String>, ActionError> {
-    let deleted = self.repo.locked(self.repo.get().delete_remote_branch(branch)).await;
+    let _permit = self.permits.git.acquire().await.ok();
+    let cloned = self.repo.get();
+    let deleted = match self.tips.get(branch) {
+      Some(lease) => cloned.delete_remote_branch_at(branch, lease).await,
+      // Only inspected branches are ever deleted, but should that change, look the lease up instead.
+      None => self.repo.locked(cloned.delete_remote_branch(branch)).await,
+    };
     deleted.map_err(|source| ActionError::DeleteBranch { branch: branch.to_string(), source: source.into() })?;
     Ok(None)
   }

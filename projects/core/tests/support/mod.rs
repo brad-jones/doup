@@ -9,7 +9,9 @@ use doup_core::plugins::{Ecosystem, LoadContext, Platform, PluginLoader};
 use doup_git::Git;
 use doup_plugin_host::PluginError;
 use doup_plugin_host::ecosystem_plugin::{Dependency, ReleaseNote, Versions};
-use doup_plugin_host::platform_plugin::{PullRequest, PullRequestContent};
+use doup_plugin_host::platform_plugin::{
+  BranchComparison, PullRequest, PullRequestContent, RemoteBranch, RemoteBranches,
+};
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -119,6 +121,26 @@ impl Remote {
     self.remote_git(&["merge-base", "--is-ancestor", ancestor, branch]).status.success()
   }
 
+  /// What a platform's `inspect-branches` would say about the branches starting with `prefix`: each one's tip, the
+  /// authors of its commits that aren't on `main` & whether it's behind `main`.
+  pub fn inspect_branches(&self, prefix: &str) -> RemoteBranches {
+    let default_tip = self.tip("main").unwrap();
+    let branches = self
+      .branches()
+      .into_iter()
+      .filter(|name| name.starts_with(prefix))
+      .map(|name| {
+        let log = self.remote_git(&["log", "--format=%ae", &format!("main..{name}")]);
+        let authors: std::collections::BTreeSet<String> =
+          String::from_utf8(log.stdout).unwrap().lines().map(str::to_string).collect();
+        let comparison =
+          BranchComparison { authors: authors.into_iter().collect(), behind: !self.contains(&name, "main") };
+        RemoteBranch { tip: self.tip(&name).unwrap(), name, comparison: Some(comparison) }
+      })
+      .collect();
+    RemoteBranches { default_branch: "main".to_string(), default_tip, branches }
+  }
+
   fn remote_git(&self, args: &[&str]) -> std::process::Output {
     Command::new("git").current_dir(self.dir.path()).arg("--git-dir=origin.git").args(args).output().unwrap()
   }
@@ -177,15 +199,32 @@ impl FakePr {
   }
 }
 
+/// How [`FakePlatform`] answers `inspect_branches`, called with the prefix asked for. `None` (the default) is a
+/// platform that doesn't implement it.
+pub type Inspect = Box<dyn Fn(&str) -> Result<RemoteBranches, PluginError> + Send + Sync>;
+
 /// A platform that keeps its pull requests in memory.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct FakePlatform {
   pub prs: Mutex<Vec<FakePr>>,
   /// Closing these pull requests fails.
   pub fail_close: Mutex<HashSet<i64>>,
+  pub inspect: Mutex<Option<Inspect>>,
+  /// How many times `inspect_branches` was answered.
+  pub inspected: AtomicUsize,
+}
+
+impl std::fmt::Debug for FakePlatform {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("FakePlatform").field("prs", &self.prs).finish_non_exhaustive()
+  }
 }
 
 impl FakePlatform {
+  /// Answers `inspect_branches` with `inspect`.
+  pub fn inspect_with(&self, inspect: impl Fn(&str) -> Result<RemoteBranches, PluginError> + Send + Sync + 'static) {
+    *self.inspect.lock().unwrap() = Some(Box::new(inspect));
+  }
   pub fn prs(&self) -> Vec<FakePr> {
     self.prs.lock().unwrap().clone()
   }
@@ -259,6 +298,15 @@ impl Platform for FakePlatform {
     let prs = self.prs.lock().unwrap();
     let closed = prs.iter().filter(|pr| !pr.open && head_branches.contains(&pr.head_branch));
     Ok(closed.map(FakePr::to_pull_request).collect())
+  }
+
+  async fn inspect_branches(&self, head_branch_prefix: &str) -> Result<Option<RemoteBranches>, PluginError> {
+    let inspect = self.inspect.lock().unwrap();
+    let Some(inspect) = inspect.as_ref() else {
+      return Ok(None);
+    };
+    self.inspected.fetch_add(1, Ordering::SeqCst);
+    inspect(head_branch_prefix).map(Some)
   }
 }
 
@@ -365,5 +413,6 @@ pub fn concurrency(repos: usize, plugin_calls: usize, apply_updates: usize) -> C
     repos: NonZeroUsize::new(repos).unwrap(),
     plugin_calls: NonZeroUsize::new(plugin_calls).unwrap(),
     apply_updates: NonZeroUsize::new(apply_updates).unwrap(),
+    ..Concurrency::default()
   }
 }

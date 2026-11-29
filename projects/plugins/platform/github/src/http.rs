@@ -18,9 +18,16 @@ struct GraphqlResponse {
   errors: Vec<GraphqlError>,
 }
 
-#[derive(Deserialize)]
-struct GraphqlError {
-  message: String,
+/// One of the `errors` of a GraphQL response.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GraphqlError {
+  pub message: String,
+  /// GitHub's category of the error, eg: `NOT_FOUND`.
+  #[serde(default, rename = "type")]
+  pub kind: Option<String>,
+  /// Where in the response the error happened, eg: `["repository", "defaultBranchRef", "b0"]`.
+  #[serde(default)]
+  pub path: Vec<Value>,
 }
 
 /// The HTTP methods used against the REST API.
@@ -33,12 +40,21 @@ pub enum Method {
 ///
 /// An unsuccessful status or any GraphQL `errors` are an error. The token is never included in an error.
 pub async fn graphql(request: &Value) -> Result<Value, GithubError> {
+  graphql_with(request, |_| false).await.map(|(data, _)| data)
+}
+
+/// Like [`graphql`], but the `errors` that `tolerate` accepts (eg: one aliased field not being found) are
+/// returned alongside the `data`, rather than failing the request. Any other error still fails it.
+pub async fn graphql_with(
+  request: &Value,
+  tolerate: impl Fn(&GraphqlError) -> bool,
+) -> Result<(Value, Vec<GraphqlError>), GithubError> {
   let url = config::get()?.graphql_url();
   let (status, body) = send(Client::new().post(&url), &url, "application/json", request).await?;
   if !(200..300).contains(&status) {
     return Err(GithubError::Status { url, status, message: None });
   }
-  parse_response(&body).map_err(|err| GithubError::GraphqlResponse { url, source: Box::new(err) })
+  parse_response(&body, tolerate).map_err(|err| GithubError::GraphqlResponse { url, source: Box::new(err) })
 }
 
 /// Sends `request` as JSON to the REST endpoint `path` (eg: `/repos/acme/foo/pulls`) and returns the response JSON.
@@ -75,12 +91,16 @@ async fn send(builder: RequestBuilder, url: &str, accept: &str, request: &Value)
   Ok((status, body))
 }
 
-fn parse_response(body: &str) -> Result<Value, GithubError> {
+fn parse_response(
+  body: &str,
+  tolerate: impl Fn(&GraphqlError) -> bool,
+) -> Result<(Value, Vec<GraphqlError>), GithubError> {
   let response: GraphqlResponse = serde_json::from_str(body).map_err(GithubError::InvalidGraphql)?;
-  if !response.errors.is_empty() {
-    return Err(GithubError::Graphql(response.errors.into_iter().map(|e| e.message).collect()));
+  let (tolerated, fatal): (Vec<_>, Vec<_>) = response.errors.into_iter().partition(|err| tolerate(err));
+  if !fatal.is_empty() {
+    return Err(GithubError::Graphql(fatal.into_iter().map(|e| e.message).collect()));
   }
-  response.data.ok_or(GithubError::NoData)
+  Ok((response.data.ok_or(GithubError::NoData)?, tolerated))
 }
 
 #[cfg(test)]
@@ -88,20 +108,36 @@ mod tests {
   use super::parse_response;
   use serde_json::json;
 
+  fn strict(body: &str) -> Result<serde_json::Value, crate::error::GithubError> {
+    parse_response(body, |_| false).map(|(data, _)| data)
+  }
+
   #[test]
   fn data_is_returned() {
-    assert_eq!(parse_response(r#"{"data":{"a":1}}"#).unwrap(), json!({"a": 1}));
+    assert_eq!(strict(r#"{"data":{"a":1}}"#).unwrap(), json!({"a": 1}));
   }
 
   #[test]
   fn errors_are_joined() {
-    let err = parse_response(r#"{"data":null,"errors":[{"message":"one"},{"message":"two"}]}"#).err().unwrap();
+    let err = strict(r#"{"data":null,"errors":[{"message":"one"},{"message":"two"}]}"#).err().unwrap();
     assert_eq!(err.to_string(), "one; two");
   }
 
   #[test]
   fn missing_data_or_garbage_is_an_error() {
-    assert!(parse_response("{}").is_err());
-    assert!(parse_response("<html>").is_err());
+    assert!(strict("{}").is_err());
+    assert!(strict("<html>").is_err());
+  }
+
+  #[test]
+  fn tolerated_errors_are_returned_with_the_data() {
+    let body = r#"{"data":{"a":null},"errors":[{"type":"NOT_FOUND","path":["a"],"message":"gone"}]}"#;
+    let (data, errors) = parse_response(body, |err| err.kind.as_deref() == Some("NOT_FOUND")).unwrap();
+    assert_eq!(data, json!({"a": null}));
+    assert_eq!((errors[0].message.as_str(), &errors[0].path), ("gone", &vec![json!("a")]));
+
+    let body = r#"{"data":{"a":null},"errors":[{"type":"NOT_FOUND","message":"gone"},{"message":"bad"}]}"#;
+    let err = parse_response(body, |err| err.kind.as_deref() == Some("NOT_FOUND")).err().unwrap();
+    assert_eq!(err.to_string(), "bad");
   }
 }

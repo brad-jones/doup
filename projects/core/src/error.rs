@@ -42,6 +42,9 @@ pub enum RepoError {
   #[error("failed to list the remote's branches")]
   ListBranches(#[source] Box<GitError>),
 
+  #[error("failed to inspect the remote's branches with the platform plugin")]
+  InspectBranches(#[source] Box<PluginError>),
+
   #[error("failed to inspect branch '{branch}'")]
   InspectBranch { branch: String, source: Box<GitError> },
 

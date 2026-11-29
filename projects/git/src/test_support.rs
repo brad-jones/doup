@@ -441,6 +441,39 @@ macro_rules! backend_contract_tests {
       }
 
       #[tokio::test]
+      async fn reports_a_branchs_status_without_touching_the_clone() {
+        let fixture = Fixture::new();
+        fixture.add_branch("merged");
+        fixture.add_branch("same-as-main");
+        fixture.commit("feature", "amy@example.com", "more");
+        fixture.commit("main", "late@example.com", "late");
+        fixture.merge_main_into("merging", "merger@example.com");
+        let repo = shallow_clone(&fixture).await;
+        let heads = repo.remote_heads().await.unwrap();
+        let branches = ["feature", "merged", "main", "merging"];
+
+        // All at once, as nothing is shared.
+        let status = |branch| repo.branch_status_isolated(branch, &heads);
+        let (a, b, c, d) = tokio::join!(status("feature"), status("merged"), status("main"), status("merging"));
+        let isolated = [a.unwrap(), b.unwrap(), c.unwrap(), d.unwrap()];
+        let fetched_refs = std::process::Command::new("git")
+          .current_dir(repo.path())
+          .args(["for-each-ref", "refs/remotes/origin/"])
+          .output()
+          .unwrap();
+        assert!(!String::from_utf8_lossy(&fetched_refs.stdout).contains("feature"), "{fetched_refs:?}");
+
+        for (branch, status) in branches.into_iter().zip(isolated) {
+          assert_eq!(status, repo.branch_status(branch).await.unwrap(), "{branch}");
+        }
+
+        let err = repo.branch_status_isolated("nope", &heads).await.unwrap_err();
+        assert!(matches!(&err, GitError::BranchNotFound { branch } if branch == "nope"), "{err:?}");
+        let err = repo.branch_status_isolated(" ", &heads).await.unwrap_err();
+        assert!(matches!(err, GitError::EmptyBranch), "{err:?}");
+      }
+
+      #[tokio::test]
       async fn reports_unknown_and_blank_branches() {
         let fixture = Fixture::new();
         let repo = shallow_clone(&fixture).await;
@@ -810,6 +843,84 @@ macro_rules! backend_contract_tests {
         assert!(matches!(err, GitError::EmptyBranch), "{err:?}");
         let err = repo.delete_remote_branch("a..b").await.unwrap_err();
         assert!(matches!(err, GitError::InvalidBranch { .. }), "{err:?}");
+      }
+
+      #[tokio::test]
+      async fn push_force_honours_a_given_lease() {
+        let fixture = Fixture::new();
+        fixture.commit(BRANCH, "someone@example.com", "theirs");
+        let vetted = fixture.tip(BRANCH).unwrap();
+        let repo = shallow_clone(&fixture).await;
+
+        let worktree = repo.worktree_add_at(BRANCH, Some(&vetted)).await.unwrap();
+        write(&worktree, "README", "three\n");
+        let ours = worktree.commit("ours").await.unwrap();
+        worktree.push_force().await.unwrap();
+        assert_eq!(fixture.tip(BRANCH).as_deref(), Some(ours.as_str()));
+        worktree.remove().await.unwrap();
+
+        // The branch has moved on from what was vetted, or was vetted as not existing.
+        for lease in [Some(vetted.as_str()), None] {
+          let worktree = repo.worktree_add_at(BRANCH, lease).await.unwrap();
+          write(&worktree, "README", "four\n");
+          worktree.commit("again").await.unwrap();
+          let err = worktree.push_force().await.unwrap_err();
+          assert!(matches!(&err, GitError::StaleLease { branch } if branch == BRANCH), "{lease:?}: {err:?}");
+          assert_eq!(fixture.tip(BRANCH).as_deref(), Some(ours.as_str()));
+          worktree.remove().await.unwrap();
+        }
+      }
+
+      #[tokio::test]
+      async fn deletes_a_branch_at_a_given_lease() {
+        let fixture = Fixture::new();
+        fixture.commit(BRANCH, "doup[bot]@users.noreply.github.com", "ours");
+        let vetted = fixture.tip(BRANCH).unwrap();
+        let repo = shallow_clone(&fixture).await;
+        fixture.commit(BRANCH, "someone@example.com", "theirs");
+        let moved = fixture.tip(BRANCH).unwrap();
+
+        let err = repo.delete_remote_branch_at(BRANCH, &vetted).await.unwrap_err();
+        assert!(matches!(&err, GitError::StaleLease { branch } if branch == BRANCH), "{err:?}");
+        assert_eq!(fixture.tip(BRANCH).as_deref(), Some(moved.as_str()));
+
+        repo.delete_remote_branch_at(BRANCH, &moved).await.unwrap();
+        assert_eq!(fixture.tip(BRANCH), None);
+        // Already gone is what was wanted.
+        repo.delete_remote_branch_at(BRANCH, &moved).await.unwrap();
+        let err = repo.delete_remote_branch_at("a..b", &moved).await.unwrap_err();
+        assert!(matches!(err, GitError::InvalidBranch { .. }), "{err:?}");
+      }
+
+      #[tokio::test]
+      async fn pushes_and_deletes_branches_concurrently() {
+        let fixture = Fixture::new();
+        let repo = shallow_clone(&fixture).await;
+        let branches = ["doup/c0", "doup/c1", "doup/c2", "doup/c3"];
+        let mut worktrees = Vec::new();
+        for branch in branches {
+          let worktree = repo.worktree_add_at(branch, None).await.unwrap();
+          write(&worktree, "README", &format!("{branch}\n"));
+          worktree.commit(branch).await.unwrap();
+          worktrees.push(worktree);
+        }
+
+        let [a, b, c, d] = &worktrees[..] else { unreachable!() };
+        let pushed = tokio::join!(a.push_force(), b.push_force(), c.push_force(), d.push_force());
+        for result in [pushed.0, pushed.1, pushed.2, pushed.3] {
+          result.unwrap();
+        }
+        for worktree in worktrees {
+          worktree.remove().await.unwrap();
+        }
+
+        let tips = branches.map(|branch| fixture.tip(branch).unwrap());
+        let delete = |i: usize| repo.delete_remote_branch_at(branches[i], &tips[i]);
+        let deleted = tokio::join!(delete(0), delete(1), delete(2), delete(3));
+        for result in [deleted.0, deleted.1, deleted.2, deleted.3] {
+          result.unwrap();
+        }
+        assert_eq!(repo.list_remote_branches().await.unwrap(), ["feature", "main"]);
       }
 
       async fn discover(dir: &std::path::Path) -> Result<crate::LocalRepo, GitError> {

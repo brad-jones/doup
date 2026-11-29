@@ -226,6 +226,10 @@ pub struct Concurrency {
   /// The maximum number of dependency updates applied at once, across every repo.
   #[serde(deserialize_with = "positive_integer")]
   pub apply_updates: NonZeroUsize,
+
+  /// The maximum number of git operations that reach a repo's remote at once (eg: fetches, pushes), per repo.
+  #[serde(deserialize_with = "positive_integer")]
+  pub git_operations: NonZeroUsize,
 }
 
 impl Default for Concurrency {
@@ -234,6 +238,7 @@ impl Default for Concurrency {
       repos: NonZeroUsize::new(4).unwrap(),
       plugin_calls: NonZeroUsize::new(8).unwrap(),
       apply_updates: NonZeroUsize::new(2).unwrap(),
+      git_operations: NonZeroUsize::new(4).unwrap(),
     }
   }
 }
@@ -575,11 +580,12 @@ repos:
     assert!(!config.to_json().unwrap().contains("concurrency"));
 
     let repo = json!({ "origin": "https://github.com/a/b.git" });
-    let json = json!({ "concurrency": { "repos": 1, "apply_updates": 3 }, "repos": [repo] });
+    let json = json!({ "concurrency": { "repos": 1, "apply_updates": 3, "git_operations": 2 }, "repos": [repo] });
     let config = DoupBotConfigFile::from_json(&json.to_string()).unwrap();
     let expected = Concurrency {
       repos: NonZeroUsize::new(1).unwrap(),
       apply_updates: NonZeroUsize::new(3).unwrap(),
+      git_operations: NonZeroUsize::new(2).unwrap(),
       ..Concurrency::default()
     };
     assert_eq!(config.concurrency, expected);

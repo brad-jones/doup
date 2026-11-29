@@ -60,6 +60,9 @@ pub enum GithubError {
 
   #[error("repository not found, or the github_token can not access it")]
   RepositoryNotFound,
+
+  #[error("repository has no default branch, it may be empty")]
+  NoDefaultBranch,
 }
 
 impl GithubError {
@@ -70,7 +73,7 @@ impl GithubError {
         ErrorKind::InvalidConfig
       }
       Self::InvalidPrNumber(_) | Self::Empty(_) | Self::InvalidVersion(_) => ErrorKind::InvalidInput,
-      Self::Status { status: 404, .. } | Self::RepositoryNotFound => ErrorKind::NotFound,
+      Self::Status { status: 404, .. } | Self::RepositoryNotFound | Self::NoDefaultBranch => ErrorKind::NotFound,
       Self::Request { .. } | Self::ReadBody { .. } | Self::Status { .. } | Self::Graphql(_) => ErrorKind::Http,
       Self::InvalidJson { .. } | Self::InvalidGraphql(_) | Self::NoData | Self::InvalidResponse { .. } => {
         ErrorKind::InvalidResponse

@@ -170,6 +170,7 @@ impl<L: PluginLoader> Updater<L> {
         plugins: plugins.clone(),
         dry_run,
         plugin_calls: concurrency.plugin_calls,
+        git_operations: concurrency.git_operations,
         apply_permits: apply_permits.clone(),
       };
       let repo_permits = repo_permits.clone();

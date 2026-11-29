@@ -124,4 +124,16 @@ impl PlatformPlugin {
       .call_pooled_export("list-closed-prs", async |b, a| b.call_list_closed_prs(a, branches).await)
       .await
   }
+
+  /// Lists every branch starting with `head_branch_prefix`, with its tip & how it differs from the default branch.
+  ///
+  /// Optional for plugins: one that doesn't implement it fails with an error for which
+  /// [`PluginError::is_unsupported`] is `true`.
+  pub async fn inspect_branches(&self, head_branch_prefix: &str) -> Result<RemoteBranches, PluginError> {
+    let prefix = head_branch_prefix.to_string();
+    self
+      .session_pool
+      .call_pooled_export("inspect-branches", async |b, a| b.call_inspect_branches(a, prefix).await)
+      .await
+  }
 }

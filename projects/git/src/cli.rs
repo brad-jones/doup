@@ -84,6 +84,18 @@ impl GitBackend for GitCli {
       .ok_or_else(|| GitError::NoDefaultBranch { url: redact(repo.url()) })
   }
 
+  async fn init_scratch(&self, repo: &ClonedRepo, scratch: &ClonedRepo) -> Result<(), GitError> {
+    let format = run(in_clone(repo, ["rev-parse", "--show-object-format"]), |_| None).await?;
+    let format = format!("--object-format={}", String::from_utf8_lossy(&format).trim());
+    // No template, so none of the user's hooks are installed to run while fetching.
+    let mut init = in_clone(repo, ["init", "--quiet", "--template=", &format, "--"]);
+    init.args.push(scratch.path().into());
+    run(init, |_| None).await?;
+    let mut remote = in_clone(scratch, ["remote", "add", "--", "origin"]);
+    remote.args.push(scratch.url().into());
+    run(remote, |_| None).await.map(drop)
+  }
+
   async fn fetch_branch(&self, repo: &ClonedRepo, branch: &str, exclude: &str) -> Result<(), GitError> {
     let agent = SshAgent::for_auth(repo.auth())?;
     let invocation = fetch_branch_invocation(repo, branch, exclude, agent.as_ref())?;
@@ -127,7 +139,10 @@ impl GitBackend for GitCli {
     drop(agent);
     result?;
     // Push only prunes the tracking ref when the fetch refspec covers it, which a single-branch
-    // clone's does not. Deleting a missing ref succeeds.
+    // clone's does not. Only deleted when there is one, as deleting a ref locks `packed-refs`.
+    if self.tracking_tip(repo, branch).await?.is_none() {
+      return Ok(());
+    }
     let tracking = format!("refs/remotes/origin/{branch}");
     run(in_clone(repo, ["update-ref", "-d", &tracking]), |_| None).await.map(drop)
   }

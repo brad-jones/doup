@@ -1,4 +1,4 @@
-use crate::remote_url::redact;
+use crate::remote_url::{RemoteUrl, redact};
 use crate::{Auth, CloneOptions, Git, GitBackend, GitCommit, GitError, Identity, RemoteHeads, RemoteTips, Worktree};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -92,7 +92,23 @@ impl ClonedRepo {
     validate_branch(branch)?;
     let git = &self.git;
     let lease = crate::delegate_git!(git.remote_tips(self, Some(branch)).await)?.branch_tip;
-    let worktree = Worktree::new(self.clone(), branch, lease)?;
+    self.worktree_add_at(branch, lease.as_deref()).await
+  }
+
+  /// Like [`Self::worktree_add`], but with the lease given rather than looked up, so `origin` is not
+  /// reached: [`Worktree::push_force`] only overwrites `origin`'s `branch` while it is still at `lease`,
+  /// or while it still does not exist when `lease` is `None`.
+  ///
+  /// Pass the tip the branch was vetted at (eg: by [`Self::branch_status_isolated`]), so a branch that
+  /// someone pushed to since is never overwritten.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Self::worktree_add`].
+  pub async fn worktree_add_at(&self, branch: &str, lease: Option<&str>) -> Result<Worktree, GitError> {
+    validate_branch(branch)?;
+    let worktree = Worktree::new(self.clone(), branch, lease.map(str::to_owned))?;
+    let git = &self.git;
     crate::delegate_git!(git.worktree_add(&worktree).await)?;
     Ok(worktree)
   }
@@ -126,7 +142,26 @@ impl ClonedRepo {
       return Ok(());
     };
     let lease = crate::delegate_git!(git.tracking_tip(self, branch).await)?.unwrap_or(remote_tip);
-    match crate::delegate_git!(git.delete_remote_branch(self, branch, &lease).await) {
+    self.delete_remote_branch_at(branch, &lease).await
+  }
+
+  /// Like [`Self::delete_remote_branch`], but with the lease given rather than looked up: `origin`'s
+  /// `branch` is only deleted while it is still at `lease`. Pass the tip the branch was vetted at.
+  ///
+  /// `origin` is only reached to push the deletion (& to check the branch is gone, should the lease
+  /// fail), so `origin`'s default branch is not looked up & refused here, unlike
+  /// [`Self::delete_remote_branch`]. Most remotes refuse to delete it themselves.
+  ///
+  /// The clone is only written to when it has a tracking ref for `branch` to delete, ie: when `branch`
+  /// was fetched into it (eg: by [`Self::branch_status`], but not [`Self::branch_status_isolated`]).
+  ///
+  /// # Errors
+  ///
+  /// As for [`Self::delete_remote_branch`], other than [`GitError::DeleteDefaultBranch`].
+  pub async fn delete_remote_branch_at(&self, branch: &str, lease: &str) -> Result<(), GitError> {
+    validate_branch(branch)?;
+    let git = &self.git;
+    match crate::delegate_git!(git.delete_remote_branch(self, branch, lease).await) {
       // A lease also fails when the branch is already gone, which is what was wanted.
       Err(GitError::StaleLease { branch: stale }) => {
         match crate::delegate_git!(git.remote_tips(self, Some(branch)).await)?.branch_tip {
@@ -287,6 +322,51 @@ impl ClonedRepo {
       return Err(GitError::EmptyBranch);
     }
     self.status_at(branch, heads.tips(Some(branch))).await
+  }
+
+  /// Like [`Self::branch_status_at`], but `branch` is fetched into a throwaway repository rather than
+  /// this clone, which is left untouched. So, unlike every other operation, it may run alongside anything
+  /// else, including other calls to it & operations on this clone.
+  ///
+  /// The throwaway repository reaches `origin` with this clone's URL & credentials, & is deleted before
+  /// returning. Nothing is created, or fetched, when `branch` is at the default branch's tip.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Self::branch_status_at`], or a [`GitError`] when the throwaway repository can not be created.
+  pub async fn branch_status_isolated(&self, branch: &str, heads: &RemoteHeads) -> Result<BranchStatus, GitError> {
+    if branch.trim().is_empty() {
+      return Err(GitError::EmptyBranch);
+    }
+    let tips = heads.tips(Some(branch));
+    let tip = tips.branch_tip.as_deref().ok_or_else(|| GitError::BranchNotFound { branch: branch.to_owned() })?;
+    if tip == tips.default_tip {
+      return Ok(BranchStatus { authors: Vec::new(), behind: false });
+    }
+    let dir = tempfile::Builder::new().prefix("doup-inspect-").tempdir()?;
+    let scratch = self.scratch(dir.path());
+    let git = &self.git;
+    crate::delegate_git!(git.init_scratch(self, &scratch).await)?;
+    scratch.status_at(branch, tips).await
+  }
+
+  /// A handle to an empty repository at `path`, to be created by [`GitBackend::init_scratch`], that reaches
+  /// `origin` like this clone does.
+  fn scratch(&self, path: &Path) -> Self {
+    // A clone records a relative local path as an absolute one, so it still works from elsewhere.
+    let url = match RemoteUrl::parse(&self.url) {
+      Ok(RemoteUrl::Other) if !self.url.contains("://") && Path::new(&self.url).is_relative() => {
+        std::path::absolute(&self.url).map_or_else(|_| self.url.clone(), |url| url.to_string_lossy().into_owned())
+      }
+      _ => self.url.clone(),
+    };
+    Self {
+      git: self.git.clone(),
+      path: path.to_path_buf(),
+      url,
+      auth: self.auth.clone(),
+      identity: self.identity.clone(),
+    }
   }
 
   async fn status_at(&self, branch: &str, tips: RemoteTips) -> Result<BranchStatus, GitError> {

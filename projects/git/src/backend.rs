@@ -92,6 +92,17 @@ pub trait GitBackend: Send + Sync {
   /// As for [`Self::remote_tips`].
   fn remote_heads(&self, repo: &ClonedRepo) -> impl Future<Output = Result<RemoteHeads, GitError>> + Send;
 
+  /// Creates an empty repository at `scratch.path()` (which must not exist, or be empty) whose `origin`
+  /// is `scratch.url()` & whose object format is `repo`'s, with nothing checked out. Like `git init
+  /// --object-format=<repo's> <path>` then `git remote add origin <url>`.
+  ///
+  /// It's somewhere to fetch into without touching `repo` itself, see [`ClonedRepo::branch_status_isolated`].
+  ///
+  /// # Errors
+  ///
+  /// Returns a [`GitError`] when `repo` can not be read or the repository can not be created.
+  fn init_scratch(&self, repo: &ClonedRepo, scratch: &ClonedRepo) -> impl Future<Output = Result<(), GitError>> + Send;
+
   /// Fetches the commits on `origin`'s `branch` that are not on its `exclude` branch, without file
   /// contents, into `refs/remotes/origin/<branch>`. Like `git fetch --filter=blob:none
   /// --shallow-exclude=refs/heads/<exclude> origin +refs/heads/<branch>:refs/remotes/origin/<branch>`.

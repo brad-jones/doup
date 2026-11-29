@@ -107,6 +107,11 @@ impl PluginError {
       _ => None,
     }
   }
+
+  /// Whether the plugin does not implement the optional export that was called, see [`GuestErrorKind::Unsupported`].
+  pub fn is_unsupported(&self) -> bool {
+    matches!(self, Self::Guest { source, .. } if source.kind() == GuestErrorKind::Unsupported)
+  }
 }
 
 /// An error returned by a plugin, rebuilt from the WIT `guest-error` record.
@@ -205,5 +210,17 @@ mod tests {
       next = err.source();
     }
     assert_eq!(chain, ["failed to read Cargo.toml", "permission denied", "os error 13"]);
+  }
+
+  #[test]
+  fn only_an_unsupported_guest_error_is_unsupported() {
+    let guest = |kind| PluginError::Guest {
+      plugin: "p".to_string(),
+      export: "inspect-branches",
+      source: GuestError::from(types::GuestError { kind, message: "m".to_string(), causes: Vec::new() }),
+    };
+    assert!(guest(GuestErrorKind::Unsupported).is_unsupported());
+    assert!(!guest(GuestErrorKind::Http).is_unsupported());
+    assert!(!PluginError::NoCacheDir.is_unsupported());
   }
 }

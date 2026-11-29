@@ -43,7 +43,10 @@ Every repo goes through the same pipeline, in its own tokio task:
 5. **Look up the versions** of every dependency, concurrently.
 6. **Observe** the repo's existing work, concurrently: inspect every `doup/` branch (who committed to it & whether it is
    behind the default branch), list the open doup pull requests, & list the closed pull requests of the available
-   updates.
+   updates. Branches are inspected by the platform plugin when it implements the optional `inspect-branches` (eg:
+   GitHub, in a couple of API requests), otherwise with git: every branch is fetched into a throwaway repo, several at
+   once. A failing plugin fails the repo rather than falling back. The tip each branch was inspected at becomes the
+   lease for rebuilding or deleting it, so a branch someone pushed to since is never overwritten.
 7. **Reconcile**: decide what to do, see [below](#reconciliation). This step is pure.
 8. **Execute**, unless it's a dry run: build & push each update then open or update its pull request, then close pull
    requests, then delete branches.
@@ -74,19 +77,22 @@ let report = Updater::from_config(&config).local(Path::new(".")).await?.dry_run(
 
 ## Concurrency
 
-| Limit                       | Default | Bounds                                                                                  |
-| --------------------------- | ------- | --------------------------------------------------------------------------------------- |
-| `concurrency.repos`         | 4       | Repos updated at once.                                                                  |
-| `concurrency.plugin_calls`  | 8       | Plugin calls in flight per repo: version lookups, release notes & pull request changes. |
-| `concurrency.apply_updates` | 2       | `apply_updates` calls across **every** repo, as they may run containers (eg: `cargo`).  |
+| Limit                        | Default | Bounds                                                                                  |
+| ---------------------------- | ------- | --------------------------------------------------------------------------------------- |
+| `concurrency.repos`          | 4       | Repos updated at once.                                                                  |
+| `concurrency.plugin_calls`   | 8       | Plugin calls in flight per repo: version lookups, release notes & pull request changes. |
+| `concurrency.apply_updates`  | 2       | `apply_updates` calls across **every** repo, as they may run containers (eg: `cargo`).  |
+| `concurrency.git_operations` | 4       | Git operations reaching `origin` per repo: inspecting branches, pushes & deletions.     |
 
 They're set in the bot config (or `DOUP_BOT_CONCURRENCY__*` env vars), see `doup-config`.
 
-Git isn't built for concurrent writes to one clone: shallow fetches & worktree bookkeeping take locks that fail, rather
-than wait, when contended. So git operations on the same clone run one at a time behind an async mutex, while plugin
-calls (the slow part: HTTP & containers) run concurrently outside of it. Each update is built in a worktree of its own,
-so several updates of one repo can be applied at once. Different repos are different clones, so never wait on each
-other.
+Git isn't built for concurrent writes to one clone: shallow fetches, commits (which may trigger `gc --auto`) & worktree
+bookkeeping take locks that fail, rather than wait, when contended. So the git operations that write to a clone (adding
+& removing worktrees, committing) run one at a time behind an async mutex. They're local, so quick. Everything that
+reaches `origin` runs outside it, as none of it writes to the clone: inspecting branches fetches into throwaway repos,
+and neither pushing a `doup/` branch nor deleting one with a known lease touches a single-branch clone. Plugin calls
+(HTTP & containers) run outside it too. Each update is built in a worktree of its own, so several updates of one repo
+can be applied & pushed at once. Different repos are different clones, so never wait on each other.
 
 ## Reconciliation
 
@@ -169,7 +175,8 @@ it.
 | `download`   | `package`,`version` | Downloading a package plugin.            |
 
 The `branch` & `download` spans are shown as spinners/progress bars when the CLI writes human readable logs to a
-terminal, as both wait on the network.
+terminal, as both wait on the network. `branch` is only used when branches are inspected with git, as the platform
+plugin inspects them all at once.
 
 Events are `info` for progress (eg: `update available`, `inspected branch` with `progress`, `planned` with `action` &
 `reason`, `done` with `url`), `debug` for detail, `warn` for problems that don't fail anything (eg: release notes

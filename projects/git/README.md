@@ -27,9 +27,12 @@ let behind = repo.branch_is_behind("doup/foo").await?; // true when it lacks the
 let status = repo.branch_status("doup/foo").await?; // authors & behind together, fetching only once
 let heads = repo.remote_heads().await?; // the default branch & every branch's tip, in one `ls-remote`
 let status = repo.branch_status_at("doup/foo", &heads).await?; // as above, reusing the tips in `heads`
+let status = repo.branch_status_isolated("doup/foo", &heads).await?; // as above, in a throwaway repo, concurrently
 repo.delete_remote_branch("doup/old").await?; // like `git push --force-with-lease origin :doup/old`
+repo.delete_remote_branch_at("doup/old", &vetted_tip).await?; // as above, with the lease given
 
 let worktree = repo.worktree_add("doup/foo").await?; // like `git worktree add -B doup/foo <tmp> HEAD`
+let worktree = repo.worktree_add_at("doup/foo", Some(&vetted_tip)).await?; // as above, with the lease given
 std::fs::write(worktree.path().join("Cargo.lock"), lockfile)?;
 let id = worktree.commit("chore(doup): update foo").await?; // `git add --all && git commit`
 worktree.push().await?; // or `push_force()`, a `--force-with-lease`
@@ -74,6 +77,10 @@ created or force-pushed since cloning):
   `branch_is_behind` it never fails with `GitError::NoUniqueCommits`: such a branch has no authors and is behind.
 - Each of these asks `origin` for the branch's tip before fetching. To inspect many branches, list every tip once with
   `remote_heads` and pass it to `branch_status_at`, which only fetches, halving the round trips to `origin`.
+- `branch_status_isolated` is `branch_status_at`, but fetches into a throwaway repository (created with the clone's
+  object format, URL and credentials, then deleted) instead of the clone. As it never touches the clone, it may run
+  alongside anything else, including other calls to it, so many branches can be inspected at once. It doesn't leave a
+  tracking ref behind to lease a later deletion, so pass the listed tip to `delete_remote_branch_at`.
 
 ### Worktrees
 
@@ -88,6 +95,8 @@ never touched and each update starts clean. The branch is created, or reset if t
 - `push_force()` overwrites the branch with `--force-with-lease`. The lease is `origin`'s tip of the branch when the
   worktree was added (or that it did not exist then), then whatever this worktree last pushed. So a branch someone else
   pushed to or created in the meantime is never overwritten: that fails with `GitError::StaleLease`.
+  `worktree_add_at(branch, lease)` takes the lease instead of asking `origin`, eg: the tip the branch was vetted at, so
+  a branch someone pushed to since it was vetted is never overwritten either.
 - `remove()` is `git worktree remove --force`. Dropping a `Worktree` without calling it does the same on disk, blocking:
   it deletes the worktree's `.git/worktrees/<id>` admin dir and then the worktree, so the branch can be checked out
   again.
@@ -106,9 +115,13 @@ looked at it is never deleted:
 - A branch that moved since fails with `GitError::StaleLease` and is left alone.
 - A branch that does not exist on `origin`, or that someone else deletes meanwhile, is not an error.
 - `origin`'s default branch is never deleted: that fails with `GitError::DeleteDefaultBranch`.
-- The clone's `refs/remotes/origin/<branch>` is deleted too, as push only prunes it when the fetch refspec covers it,
-  which a `--depth` (so single-branch) clone's does not.
+- The clone's `refs/remotes/origin/<branch>` is deleted too, if it has one, as push only prunes it when the fetch
+  refspec covers it, which a `--depth` (so single-branch) clone's does not. Without one, the clone is not written to.
 - `pre-push` hooks never run.
+
+`delete_remote_branch_at(branch, lease)` takes the lease instead, eg: the tip the branch was vetted at, so only reaches
+`origin` to push the deletion. It doesn't look up `origin`'s default branch to refuse it (most remotes refuse to delete
+it themselves), but is otherwise the same.
 
 ### Update branch names
 

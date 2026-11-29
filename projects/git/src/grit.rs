@@ -3,8 +3,8 @@ use crate::ssh_agent::SshAgent;
 use crate::{
   Auth, CloneOptions, ClonedRepo, GitBackend, GitCommit, GitError, LocalRepo, RemoteHeads, RemoteTips, Worktree,
 };
-use grit_lib::config::ConfigSet;
 use grit_lib::config::environment::{ConfigOverride, Environment, RepositoryOptions};
+use grit_lib::config::{ConfigScope, ConfigSet, ConfigWriteOptions};
 use grit_lib::error::{Error, RemoteUnreadableReason};
 use grit_lib::objects::{ObjectId, ObjectKind};
 use grit_lib::porcelain::CommitError;
@@ -23,7 +23,7 @@ use grit_lib::remote::transport_path::resolve_local_remote_git_dir;
 use grit_lib::remote::{
   DEFAULT_REMOTE, HttpClientFactory, ListRefsOptions, Remote, RemoteError, RemoteRef, RemoteUrl as GritRemoteUrl,
 };
-use grit_lib::repo::{Repository, RepositoryError};
+use grit_lib::repo::{InitOptions, Repository, RepositoryError};
 use grit_lib::revwalk::{ResolveOptions, RevWalkListOptions};
 use grit_lib::worktree::{AddLinkedWorktreeOptions, WorktreeBranch};
 use std::io::ErrorKind;
@@ -81,6 +81,11 @@ impl GitBackend for Grit {
     let result = tokio::task::spawn_blocking(move || remote_heads_blocking(&repo, ssh_command)).await?;
     drop(agent);
     result
+  }
+
+  async fn init_scratch(&self, repo: &ClonedRepo, scratch: &ClonedRepo) -> Result<(), GitError> {
+    let (repo, scratch) = (repo.clone(), scratch.clone());
+    tokio::task::spawn_blocking(move || init_scratch_blocking(&repo, &scratch)).await?
   }
 
   async fn fetch_branch(&self, repo: &ClonedRepo, branch: &str, exclude: &str) -> Result<(), GitError> {
@@ -416,6 +421,23 @@ fn remote_tips_blocking(
 
 fn remote_heads_blocking(repo: &ClonedRepo, ssh_command: Option<String>) -> Result<RemoteHeads, GitError> {
   remote_heads_matching(repo, vec!["HEAD".to_owned(), "refs/heads/*".to_owned()], ssh_command)
+}
+
+fn init_scratch_blocking(repo: &ClonedRepo, scratch: &ClonedRepo) -> Result<(), GitError> {
+  let (source, _) = open(repo, None)?;
+  // hygiene: embedder boundary, so the user's own Git setup applies like it does for a clone.
+  let environment = RepositoryOptions::with_environment(Environment::capture_process());
+  let options = InitOptions::new()
+    .with_object_format(source.odb().hash_algo())
+    // No template, so none of the user's hooks are installed to run while fetching.
+    .with_template_dir(Some(PathBuf::new()))
+    .with_repository_options(environment);
+  let (git_repo, _) = Repository::init(scratch.path(), &options).map_err(GitError::Grit)?;
+  let write = ConfigWriteOptions::default();
+  git_repo.config().set(ConfigScope::Local, "remote.origin.url", scratch.url(), &write).map_err(GitError::Grit)?;
+  let refspec = "+refs/heads/*:refs/remotes/origin/*";
+  git_repo.config().set(ConfigScope::Local, "remote.origin.fetch", refspec, &write).map_err(GitError::Grit)?;
+  Ok(())
 }
 
 /// Lists `HEAD` & the branches matching `prefixes` (`git ls-remote` patterns) on `repo`'s `origin`.

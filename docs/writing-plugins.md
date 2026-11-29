@@ -56,7 +56,7 @@ matches the doup host you are targeting.
 package acme:my-plugin;
 
 world my-plugin {
-  include doup:plugin/ecosystem@0.1.1;
+  include doup:plugin/ecosystem@0.2.0;
 }
 ```
 
@@ -120,6 +120,18 @@ export!(MyPlugin);
 The doc comments in the WIT package are the contract, in particular what each export may do (`configure` is pure, only
 `apply-updates` may call `host-api.run`, and so on). They are in `wit/deps/doup-plugin-<version>/package.wit` after `wkg
 fetch`.
+
+### Optional exports
+
+WIT has no optional exports, so a plugin must export every function of its world, but the WIT documents some as
+`OPTIONAL` (eg: the `platform` world's `inspect-branches`). To skip one, return an error of kind `unsupported` from it,
+& doup does without it, eg: inspects branches with git instead. Any other error is a real failure.
+
+```rust
+async fn inspect_branches(_head_branch_prefix: String) -> Result<RemoteBranches, GuestError> {
+  Err(GuestError { kind: ErrorKind::Unsupported, message: "not implemented".into(), causes: Vec::new() })
+}
+```
 
 The config given to `configure` is the plugin's `with` from `doup.yaml`, merged over the repo config's top-level `with`,
 which is shared by every plugin (eg: `with: { github_token: ${env:GITHUB_TOKEN} }`). So it may hold keys meant for other
