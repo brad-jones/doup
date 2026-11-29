@@ -7,7 +7,7 @@
 
 use crate::error::PluginError;
 use crate::host::{ContainerMounts, ContainerPolicy, HostState, HttpPolicy};
-use crate::resolver::ModuleResolver;
+use crate::resolver::{ModuleResolver, ResolvedModule};
 use crate::session::PluginSessionPool;
 use crate::world::PluginWorld;
 use doup_config::repo::DoupRepoPlugin;
@@ -65,15 +65,24 @@ pub struct EcosystemPlugin {
   /// Backs the `/container-cache` dir of every container run by this plugin, created on first use.
   /// It's deleted along with the plugin.
   container_cache: Mutex<Option<TempDir>>,
+
+  /// See [`ResolvedModule::digest`].
+  digest: String,
 }
 
 impl EcosystemPlugin {
-  /// Creates a plugin handle for `plugin`, whose wasm module is at `module_path`.
-  pub fn new(plugin: &DoupRepoPlugin, module_path: PathBuf) -> Self {
+  /// Creates a plugin handle for `plugin`, whose wasm module is `module`.
+  pub fn new(plugin: &DoupRepoPlugin, module: ResolvedModule) -> Self {
     Self {
-      session_pool: PluginSessionPool::new(None, plugin, module_path), //
+      session_pool: PluginSessionPool::new(None, plugin, module.path),
       container_cache: Mutex::new(None),
+      digest: module.digest,
     }
+  }
+
+  /// The digest of the plugin's wasm module, eg: `sha256:<hex>`, see [`ResolvedModule::digest`].
+  pub fn digest(&self) -> &str {
+    &self.digest
   }
 
   /// The host path of the `/container-cache` dir, created if it doesn't exist yet.

@@ -7,8 +7,9 @@ mod action;
 mod reason;
 
 pub use action::{Action, PlannedUpdate, PrNumber, Target, TargetKind};
-pub use reason::{CloseReason, CreateReason, DeleteReason, SkipReason, UpdateReason};
+pub use reason::{CloseReason, CreateReason, DeleteReason, DoupChange, SkipReason, UpdateReason};
 
+use crate::fingerprint::Fingerprint;
 use doup_config::repo::DoupRepoPlugin;
 use doup_git::{DOUP_BRANCH_PREFIX, UpdateBranch};
 use doup_plugin_host::ecosystem_plugin::{Dependency, Versions};
@@ -25,6 +26,9 @@ pub struct Candidate {
   /// `None` when the dependency is already up to date. Still worth passing to [`reconcile`], as it
   /// explains why any open pull request for the dependency is closed.
   pub versions: Option<Versions>,
+
+  /// What would build the dependency's pull requests now.
+  pub fingerprint: Fingerprint,
 }
 
 /// A pull request doup opened, as it is now.
@@ -37,6 +41,10 @@ pub struct ExistingPr {
 
   /// The head branch of the pull request, see [`UpdateBranch`].
   pub head_branch: String,
+
+  /// What built the pull request, as recorded on it, see `pull-request.fingerprint` in the WIT. Only consulted
+  /// for [`PrState::Open`] pull requests.
+  pub fingerprint: String,
 
   pub state: PrState,
 
@@ -178,6 +186,7 @@ fn planned_updates(candidate: &Candidate) -> Vec<PlannedUpdate> {
     dependency: candidate.dependency.clone(),
     target: target.clone(),
     companion: companion.clone(),
+    fingerprint: candidate.fingerprint.clone(),
   };
   next.iter().map(|next| update(next, &latest)).chain(latest.iter().map(|latest| update(latest, &next))).collect()
 }
@@ -193,10 +202,13 @@ fn reconcile_update(
 
   if let Some(pr) = prs.clone().find(|pr| pr.state == PrState::Open) {
     let number = pr.number;
+    let changes = update.fingerprint.changes_since(&pr.fingerprint);
     let action = if pr.head_status == HeadStatus::ForeignCommits {
       Action::Skip { update, reason: SkipReason::ForeignCommits { number } }
     } else if pr.version != update.target.version {
       Action::UpdatePr { number, update, reason: UpdateReason::NewerVersion { previous: pr.version.clone() } }
+    } else if !changes.is_empty() {
+      Action::UpdatePr { number, update, reason: UpdateReason::DoupChanged { changes } }
     } else if pr.head_status == HeadStatus::Behind {
       Action::UpdatePr { number, update, reason: UpdateReason::BehindDefaultBranch }
     } else {
@@ -237,6 +249,7 @@ fn close_reason(known: Option<(TargetKind, &Candidate)>) -> CloseReason {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::fingerprint::PluginFingerprint;
 
   const ORPHAN: &str = "doup/cargo/next/orphan-1234";
 
@@ -257,8 +270,17 @@ mod tests {
     Some(Versions { next: next.to_string(), latest: latest.map(str::to_string) })
   }
 
+  /// The fingerprint every candidate is built with, unless a test says otherwise.
+  fn fingerprint() -> Fingerprint {
+    fingerprint_with("sha256:aaaaaaaa")
+  }
+
+  fn fingerprint_with(ecosystem_digest: &str) -> Fingerprint {
+    Fingerprint::new(PluginFingerprint::new("sha256:bbbbbbbb", None), PluginFingerprint::new(ecosystem_digest, None))
+  }
+
   fn candidate(versions: Option<Versions>) -> Candidate {
-    Candidate { ecosystem: plugin(), dependency: dependency(), versions }
+    Candidate { ecosystem: plugin(), dependency: dependency(), versions, fingerprint: fingerprint() }
   }
 
   fn branch(latest: bool) -> String {
@@ -270,6 +292,7 @@ mod tests {
       number: PrNumber::new(number),
       version: version.to_string(),
       head_branch: head_branch.to_string(),
+      fingerprint: fingerprint().to_string(),
       state,
       head_status,
     }
@@ -299,7 +322,13 @@ mod tests {
 
   /// Reconciles a single `serde` 1.0.0 -> 1.1.0 candidate against one open PR for it.
   fn reconcile_open_pr(version: &str, head_status: HeadStatus) -> Vec<Action> {
-    let pr = pr(7, version, &branch(false), PrState::Open, head_status);
+    reconcile_open_pr_built_with(version, head_status, &fingerprint().to_string())
+  }
+
+  /// [`reconcile_open_pr`], where the open PR records it was built with `fingerprint`.
+  fn reconcile_open_pr_built_with(version: &str, head_status: HeadStatus, fingerprint: &str) -> Vec<Action> {
+    let mut pr = pr(7, version, &branch(false), PrState::Open, head_status);
+    pr.fingerprint = fingerprint.to_string();
     reconcile(&state(vec![candidate(versions("1.1.0", None))], vec![pr], &[]))
   }
 
@@ -348,6 +377,51 @@ mod tests {
       "{:?}",
       summaries(&actions)
     );
+  }
+
+  #[test]
+  fn a_pr_built_by_another_doup_is_updated() {
+    for head_status in [HeadStatus::UpToDate, HeadStatus::Behind] {
+      let actions =
+        reconcile_open_pr_built_with("1.1.0", head_status, &fingerprint_with("sha256:cccccccc").to_string());
+      assert!(
+        matches!(&actions[..], [Action::UpdatePr { number, reason: UpdateReason::DoupChanged { changes }, .. }]
+          if number.get() == 7 && changes == &[DoupChange::EcosystemPlugin]),
+        "{head_status:?}: {:?}",
+        summaries(&actions)
+      );
+    }
+  }
+
+  #[test]
+  fn a_pr_that_does_not_record_what_built_it_is_updated() {
+    let actions = reconcile_open_pr_built_with("1.1.0", HeadStatus::UpToDate, "");
+    assert!(
+      matches!(&actions[..], [Action::UpdatePr { reason: UpdateReason::DoupChanged { changes }, .. }]
+        if changes == &[DoupChange::Unrecorded]),
+      "{:?}",
+      summaries(&actions)
+    );
+  }
+
+  #[test]
+  fn a_newer_version_beats_doup_changing() {
+    let actions = reconcile_open_pr_built_with("1.0.5", HeadStatus::UpToDate, "");
+    assert!(matches!(&actions[..], [Action::UpdatePr { reason: UpdateReason::NewerVersion { .. }, .. }]));
+  }
+
+  #[test]
+  fn a_pr_with_foreign_commits_is_skipped_even_when_doup_changed() {
+    let actions = reconcile_open_pr_built_with("1.1.0", HeadStatus::ForeignCommits, "");
+    assert!(matches!(&actions[..], [Action::Skip { reason: SkipReason::ForeignCommits { .. }, .. }]));
+  }
+
+  #[test]
+  fn a_closed_pr_is_still_respected_when_doup_changed() {
+    let mut pr = closed(3, "1.1.0", &branch(false));
+    pr.fingerprint = String::new();
+    let actions = reconcile(&state(vec![candidate(versions("1.1.0", None))], vec![pr], &[]));
+    assert!(matches!(&actions[..], [Action::Skip { reason: SkipReason::PreviouslyClosed { .. }, .. }]));
   }
 
   #[test]

@@ -102,7 +102,7 @@ pub mod wkg;
 mod world;
 
 pub use error::{BoxError, GuestError, GuestErrorKind, PluginError, WasmtimeError};
-pub use resolver::ModuleResolver;
+pub use resolver::{ModuleResolver, ResolvedModule};
 
 pub mod ecosystem_plugin;
 pub use ecosystem_plugin::EcosystemPlugin;

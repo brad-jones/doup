@@ -1,6 +1,7 @@
 //! The actions [`super::reconcile`] plans.
 
 use super::{CloseReason, CreateReason, DeleteReason, SkipReason, UpdateReason};
+use crate::fingerprint::Fingerprint;
 use doup_config::repo::DoupRepoPlugin;
 use doup_git::UpdateBranch;
 use doup_plugin_host::ecosystem_plugin::Dependency;
@@ -82,6 +83,9 @@ pub struct PlannedUpdate {
 
   /// The dependency's other update, if it has one, which has a pull request of its own.
   pub companion: Option<Target>,
+
+  /// What builds the update's pull request, recorded on it so it's rebuilt should that change.
+  pub fingerprint: Fingerprint,
 }
 
 impl PlannedUpdate {

@@ -1291,6 +1291,8 @@ dependencies = [
  "doup-plugin-host",
  "futures",
  "semver",
+ "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1299,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "doup-ecosystem-plugin-cargo"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "garde",
  "ignore",
@@ -1316,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "doup-ecosystem-plugin-doup"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "wit-bindgen 0.63.0",
@@ -1345,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "doup-platform-plugin-github"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "garde",
  "serde",

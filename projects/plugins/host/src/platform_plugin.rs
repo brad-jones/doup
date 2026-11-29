@@ -7,11 +7,11 @@
 
 use crate::error::PluginError;
 use crate::host::{HostState, HttpPolicy, SessionPolicy};
-use crate::resolver::ModuleResolver;
+use crate::resolver::{ModuleResolver, ResolvedModule};
 use crate::session::PluginSessionPool;
 use crate::world::PluginWorld;
 use doup_config::repo::DoupRepoPlugin;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use wasmtime::{
   Engine, Store,
   component::{Component, Linker, bindgen},
@@ -66,12 +66,20 @@ impl PluginWorld for PlatformWorld {
 /// Every session is granted HTTP access, as every export talks to the platform's API, but no other I/O.
 pub struct PlatformPlugin {
   session_pool: PluginSessionPool<PlatformWorld>,
+
+  /// See [`ResolvedModule::digest`].
+  digest: String,
 }
 
 impl PlatformPlugin {
-  /// Creates a plugin handle for `plugin`, whose wasm module is at `module_path`.
-  pub fn new(plugin: &DoupRepoPlugin, module_path: PathBuf) -> Self {
-    Self { session_pool: PluginSessionPool::new(None, plugin, module_path) }
+  /// Creates a plugin handle for `plugin`, whose wasm module is `module`.
+  pub fn new(plugin: &DoupRepoPlugin, module: ResolvedModule) -> Self {
+    Self { session_pool: PluginSessionPool::new(None, plugin, module.path), digest: module.digest }
+  }
+
+  /// The digest of the plugin's wasm module, eg: `sha256:<hex>`, see [`ResolvedModule::digest`].
+  pub fn digest(&self) -> &str {
+    &self.digest
   }
 
   /// Like [`Self::new`], but first finds the plugin's module with `resolver` (downloading a package
@@ -100,7 +108,7 @@ impl PlatformPlugin {
       .await
   }
 
-  /// Replaces the base branch, title, body & version of the open pull request `number`.
+  /// Replaces the base branch, title, body, version & fingerprint of the open pull request `number`.
   pub async fn update_pr(&self, number: i64, content: &PullRequestContent) -> Result<PullRequest, PluginError> {
     let content = content.clone();
     self.session_pool.call_pooled_export("update-pr", async |b, a| b.call_update_pr(a, number, content).await).await

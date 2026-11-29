@@ -15,6 +15,9 @@ use std::sync::Arc;
 
 /// A hosting platform, where pull requests are opened. See the `platform` world in the WIT for the contract.
 pub trait Platform: Send + Sync + 'static {
+  /// The digest of the plugin's wasm module, eg: `sha256:<hex>`, see [`crate::fingerprint`].
+  fn digest(&self) -> &str;
+
   /// Opens a new pull request from `head_branch`, which must already have been pushed.
   fn create_pr(
     &self,
@@ -22,7 +25,7 @@ pub trait Platform: Send + Sync + 'static {
     content: &PullRequestContent,
   ) -> impl Future<Output = Result<PullRequest, PluginError>> + Send;
 
-  /// Replaces the base branch, title, body & version of the open pull request `number`.
+  /// Replaces the base branch, title, body, version & fingerprint of the open pull request `number`.
   fn update_pr(
     &self,
     number: i64,
@@ -62,6 +65,9 @@ pub trait Platform: Send + Sync + 'static {
 
 /// A package ecosystem, whose dependencies doup updates. See the `ecosystem` world in the WIT for the contract.
 pub trait Ecosystem: Send + Sync + 'static {
+  /// The digest of the plugin's wasm module, eg: `sha256:<hex>`, see [`crate::fingerprint`].
+  fn digest(&self) -> &str;
+
   /// Lists the dependencies found in `workspace_dir`.
   fn discover_deps(&self, workspace_dir: &Path) -> impl Future<Output = Result<Vec<Dependency>, PluginError>> + Send;
 
@@ -165,6 +171,10 @@ impl PluginLoader for WasmPlugins {
 }
 
 impl Platform for PlatformPlugin {
+  fn digest(&self) -> &str {
+    PlatformPlugin::digest(self)
+  }
+
   async fn create_pr(&self, head_branch: &str, content: &PullRequestContent) -> Result<PullRequest, PluginError> {
     PlatformPlugin::create_pr(self, head_branch, content).await
   }
@@ -195,6 +205,10 @@ impl Platform for PlatformPlugin {
 }
 
 impl Ecosystem for EcosystemPlugin {
+  fn digest(&self) -> &str {
+    EcosystemPlugin::digest(self)
+  }
+
   async fn discover_deps(&self, workspace_dir: &Path) -> Result<Vec<Dependency>, PluginError> {
     EcosystemPlugin::discover_deps(self, workspace_dir).await
   }
@@ -213,6 +227,10 @@ impl Ecosystem for EcosystemPlugin {
 }
 
 impl<T: Platform> Platform for Arc<T> {
+  fn digest(&self) -> &str {
+    T::digest(self)
+  }
+
   fn create_pr(
     &self,
     head_branch: &str,
@@ -260,6 +278,10 @@ impl<T: Platform> Platform for Arc<T> {
 }
 
 impl<T: Ecosystem> Ecosystem for Arc<T> {
+  fn digest(&self) -> &str {
+    T::digest(self)
+  }
+
   fn discover_deps(&self, workspace_dir: &Path) -> impl Future<Output = Result<Vec<Dependency>, PluginError>> + Send {
     T::discover_deps(self, workspace_dir)
   }

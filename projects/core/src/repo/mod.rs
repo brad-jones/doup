@@ -4,6 +4,7 @@ mod execute;
 mod shared_repo;
 
 use crate::error::{DependencyError, RepoError};
+use crate::fingerprint::{Fingerprint, PluginFingerprint};
 use crate::plugins::{Ecosystem, LoadContext, Platform, PluginLoader};
 use crate::reconcile::{Action, Candidate, ExistingPr, HeadStatus, PrNumber, PrState, RepoState, reconcile};
 use crate::report::{ActionOutcome, ActionReport, RepoReport};
@@ -49,6 +50,21 @@ pub(crate) struct RepoJob<L> {
 struct Plugins<P, E> {
   platform: P,
   ecosystems: Vec<(DoupRepoPlugin, E)>,
+  /// What builds the pull requests of each ecosystem's dependencies, indexed like `ecosystems`.
+  fingerprints: Vec<Fingerprint>,
+}
+
+/// A repo's doup config, see [`RepoJob::load_config`].
+struct RepoConfig {
+  /// The config to read from, see [`View::Resolved`](doup_config::file::View::Resolved).
+  merged: DoupRepoConfigFile,
+
+  /// The config file as written, with config wide defaults applied but nothing else resolved, `None` without a
+  /// config file. Only used for [`Fingerprint`]s, so that env vars (eg: secrets) never change them.
+  literal: Option<DoupRepoConfigFile>,
+
+  /// Where its plugins are found.
+  context: LoadContext,
 }
 
 impl<L: PluginLoader> RepoJob<L> {
@@ -88,7 +104,7 @@ impl<L: PluginLoader> RepoJob<L> {
     info!(path = %workspace.display(), "cloning");
     let repo = SharedRepo::new(self.git.clone_repo(&options).await.map_err(|err| RepoError::Clone(err.into()))?);
 
-    let (config, context) = match local {
+    let config = match local {
       Some(local) => local,
       None => self.load_config(workspace)?,
     };
@@ -99,7 +115,7 @@ impl<L: PluginLoader> RepoJob<L> {
     let git_permits = Semaphore::new(self.git_operations.get());
 
     // Every plugin is loaded before any work starts, so a bad config or module fails fast.
-    let plugins = self.load_plugins(&config, &context).await?;
+    let plugins = self.load_plugins(&config).await?;
     let dependencies = discover(&plugins, workspace).await?;
     let (candidates, protected_branches) = self.lookup_versions(&plugins, dependencies, &plugin_permits, report).await;
     let observed = self.observe(&repo, &plugins.platform, candidates, protected_branches, &git_permits).await?;
@@ -123,19 +139,20 @@ impl<L: PluginLoader> RepoJob<L> {
   }
 
   /// Loads the repo's doup config from `dir`, along with where its plugins are found.
-  fn load_config(&self, dir: &Path) -> Result<(DoupRepoConfigFile, LoadContext), RepoError> {
+  fn load_config(&self, dir: &Path) -> Result<RepoConfig, RepoError> {
     let allow = |name: &str| self.repo_env.allows(name);
     let loaded =
       DoupRepoConfigFile::load_allowing(Some(dir), self.env_scope.as_deref(), &allow).map_err(RepoError::Config)?;
     let context = load_context(loaded.file.as_ref(), dir)?;
-    Ok((loaded.merged, context))
+    let literal = loaded.file.map(|mut file| {
+      file.apply_defaults();
+      file
+    });
+    Ok(RepoConfig { merged: loaded.merged, literal, context })
   }
 
-  async fn load_plugins(
-    &self,
-    config: &DoupRepoConfigFile,
-    context: &LoadContext,
-  ) -> Result<Plugins<L::Platform, L::Ecosystem>, RepoError> {
+  async fn load_plugins(&self, config: &RepoConfig) -> Result<Plugins<L::Platform, L::Ecosystem>, RepoError> {
+    let RepoConfig { merged: config, literal, context } = config;
     let platform = async {
       debug!(plugin = %config.platform.plugin, "loading platform plugin");
       self.plugins.load_platform(&config.platform, context).await.map_err(|err| RepoError::LoadPlatform(err.into()))
@@ -148,7 +165,21 @@ impl<L: PluginLoader> RepoJob<L> {
     }));
     let (platform, ecosystems) = tokio::try_join!(platform, ecosystems)?;
     info!(ecosystems = ecosystems.len(), "loaded plugins");
-    Ok(Plugins { platform, ecosystems })
+
+    let platform_fingerprint =
+      PluginFingerprint::new(platform.digest(), literal.as_ref().and_then(|literal| literal.platform.with.as_ref()));
+    let fingerprints = ecosystems
+      .iter()
+      .enumerate()
+      .map(|(index, (_, plugin))| {
+        // By index, as an env override may have changed the ecosystem's `use`, but never its position.
+        let with = literal.as_ref().and_then(|literal| literal.ecosystems.get(index)?.with.as_ref());
+        let fingerprint = Fingerprint::new(platform_fingerprint.clone(), PluginFingerprint::new(plugin.digest(), with));
+        debug!(ecosystem = ecosystems[index].0.name(), %fingerprint, "fingerprinted ecosystem");
+        fingerprint
+      })
+      .collect();
+    Ok(Plugins { platform, ecosystems, fingerprints })
   }
 
   /// Looks up the versions of every dependency, concurrently.
@@ -164,11 +195,12 @@ impl<L: PluginLoader> RepoJob<L> {
   ) -> (Vec<Candidate>, HashSet<String>) {
     let lookups = join_all(dependencies.into_iter().map(|(index, dependency)| {
       let (ecosystem, plugin) = &plugins.ecosystems[index];
+      let fingerprint = &plugins.fingerprints[index];
       let span = info_span!("dependency", name = %dependency.name, ecosystem = ecosystem.name());
       async move {
         let _permit = plugin_permits.acquire().await.ok();
         let versions = plugin.lookup_versions(&dependency).await;
-        (ecosystem, dependency, versions)
+        (ecosystem, fingerprint, dependency, versions)
       }
       .instrument(span)
     }))
@@ -176,7 +208,7 @@ impl<L: PluginLoader> RepoJob<L> {
 
     let mut candidates = Vec::new();
     let mut protected = HashSet::new();
-    for (ecosystem, dependency, versions) in lookups {
+    for (ecosystem, fingerprint, dependency, versions) in lookups {
       let _span = info_span!("dependency", name = %dependency.name, ecosystem = ecosystem.name()).entered();
       match versions {
         Ok(versions) => {
@@ -186,7 +218,12 @@ impl<L: PluginLoader> RepoJob<L> {
             }
             None => debug!(current = %dependency.current_version, "up to date"),
           }
-          candidates.push(Candidate { ecosystem: ecosystem.clone(), dependency, versions });
+          candidates.push(Candidate {
+            ecosystem: ecosystem.clone(),
+            dependency,
+            versions,
+            fingerprint: fingerprint.clone(),
+          });
         }
         Err(source) => {
           let err = DependencyError::LookupVersions {
@@ -248,6 +285,7 @@ impl<L: PluginLoader> RepoJob<L> {
     let open = open_prs.into_iter().map(|pr| ExistingPr {
       number: PrNumber::new(pr.number),
       version: pr.version,
+      fingerprint: pr.fingerprint,
       // A branch we know nothing about is assumed up to date, so it is never needlessly rebuilt.
       head_status: head_statuses.get(&pr.head_branch).copied().unwrap_or(HeadStatus::UpToDate),
       head_branch: pr.head_branch,
@@ -256,6 +294,7 @@ impl<L: PluginLoader> RepoJob<L> {
     let closed = closed_prs.into_iter().map(|pr| ExistingPr {
       number: PrNumber::new(pr.number),
       version: pr.version,
+      fingerprint: pr.fingerprint,
       head_branch: pr.head_branch,
       state: PrState::Closed,
       head_status: HeadStatus::UpToDate,

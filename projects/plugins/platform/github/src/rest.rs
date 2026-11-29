@@ -4,7 +4,7 @@
 //! so that it can be unit tested natively, without a wasm runtime.
 
 use crate::error::GithubError;
-use crate::{PullRequest, PullRequestContent, version};
+use crate::{PullRequest, PullRequestContent, marker};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -53,17 +53,22 @@ pub fn comment_request(body: &str) -> Option<Value> {
   Some(json!({ "body": truncate(body.to_string()) }))
 }
 
-/// The pull request body: the version marker followed by `content.body`, truncated to fit GitHub's limit.
+/// The pull request body: the version & fingerprint markers followed by `content.body`, truncated to fit GitHub's
+/// limit.
 ///
-/// The marker comes first so that it is never truncated, and so that [`version::parse`], which takes
+/// The markers come first so that they are never truncated, and so that [`marker::parse`], which takes
 /// the first marker it finds, is never fooled by marker-like text in the body (eg: quoted release notes).
 fn pr_body(content: &PullRequestContent) -> Result<String, GithubError> {
-  let version = &content.version;
-  if version.is_empty() || version.chars().any(char::is_whitespace) || version.contains("-->") {
-    return Err(GithubError::InvalidVersion(version.clone()));
+  if !marker::is_valid(&content.version) {
+    return Err(GithubError::InvalidVersion(content.version.clone()));
+  }
+  if !marker::is_valid(&content.fingerprint) {
+    return Err(GithubError::InvalidFingerprint(content.fingerprint.clone()));
   }
 
-  let mut body = version::marker(version);
+  let mut body = marker::marker(marker::VERSION, &content.version);
+  body.push('\n');
+  body.push_str(&marker::marker(marker::FINGERPRINT, &content.fingerprint));
   if !content.body.trim().is_empty() {
     body.push_str("\n\n");
     body.push_str(&content.body);
@@ -107,7 +112,8 @@ pub fn parse_pr(response: Value) -> Result<PullRequest, GithubError> {
     url: pr.html_url,
     head_branch: pr.head.name,
     base_branch: pr.base.name,
-    version: version::parse(pr.body.as_deref()),
+    version: marker::parse(pr.body.as_deref(), marker::VERSION),
+    fingerprint: marker::parse(pr.body.as_deref(), marker::FINGERPRINT),
   })
 }
 
@@ -161,12 +167,20 @@ pub fn error_message(body: &str) -> String {
 mod tests {
   use super::*;
 
+  const FINGERPRINT: &str = "host=1,platform=aa";
+
+  /// The markers every body starts with, for [`content`].
+  fn markers(version: &str) -> String {
+    format!("<!-- doup:version={version} -->\n<!-- doup:fingerprint={FINGERPRINT} -->")
+  }
+
   fn content(body: &str, version: &str) -> PullRequestContent {
     PullRequestContent {
       base_branch: "main".to_string(),
       title: "chore(doup): update serde".to_string(),
       body: body.to_string(),
       version: version.to_string(),
+      fingerprint: FINGERPRINT.to_string(),
     }
   }
 
@@ -177,7 +191,7 @@ mod tests {
       request,
       json!({
         "title": "chore(doup): update serde",
-        "body": "<!-- doup:version=1.2.3 -->\n\nBumps serde.",
+        "body": format!("{}\n\nBumps serde.", markers("1.2.3")),
         "base": "main",
         "head": "doup/cargo/serde",
       })
@@ -187,22 +201,27 @@ mod tests {
   #[test]
   fn the_update_request_never_includes_a_head_branch() {
     let request = update_pr_request(&content("", "1.2.3")).unwrap();
-    assert_eq!(
-      request,
-      json!({ "title": "chore(doup): update serde", "body": "<!-- doup:version=1.2.3 -->", "base": "main" })
-    );
+    assert_eq!(request, json!({ "title": "chore(doup): update serde", "body": markers("1.2.3"), "base": "main" }));
   }
 
   #[test]
-  fn the_version_round_trips_even_when_the_body_contains_a_marker() {
-    let request = update_pr_request(&content("<!-- doup:version=9.9.9 -->", "1.2.3")).unwrap();
-    assert_eq!(version::parse(request["body"].as_str()), "1.2.3");
+  fn the_markers_round_trip_even_when_the_body_contains_them() {
+    let body = "<!-- doup:version=9.9.9 -->\n<!-- doup:fingerprint=spoofed -->";
+    let request = update_pr_request(&content(body, "1.2.3")).unwrap();
+    assert_eq!(marker::parse(request["body"].as_str(), marker::VERSION), "1.2.3");
+    assert_eq!(marker::parse(request["body"].as_str(), marker::FINGERPRINT), FINGERPRINT);
   }
 
   #[test]
   fn invalid_content_is_rejected() {
     for version in ["", "1 2", "1-->2"] {
       assert!(update_pr_request(&content("", version)).is_err(), "{version:?}");
+    }
+    for fingerprint in ["", "host=1 platform=2", "a-->b"] {
+      let mut content = content("", "1.2.3");
+      content.fingerprint = fingerprint.to_string();
+      let err = update_pr_request(&content).unwrap_err();
+      assert!(matches!(err, GithubError::InvalidFingerprint(_)), "{fingerprint:?}: {err}");
     }
     let mut no_title = content("", "1.2.3");
     no_title.title = " ".to_string();
@@ -219,12 +238,13 @@ mod tests {
     let body = request["body"].as_str().unwrap();
     assert_eq!(body.chars().count(), MAX_BODY_CHARS);
     assert!(body.ends_with(TRUNCATED_NOTICE));
-    assert_eq!(version::parse(Some(body)), "1.2.3");
+    assert_eq!(marker::parse(Some(body), marker::VERSION), "1.2.3");
+    assert_eq!(marker::parse(Some(body), marker::FINGERPRINT), FINGERPRINT);
   }
 
   #[test]
   fn a_body_at_the_limit_is_left_alone() {
-    let marker_len = version::marker("1.2.3").chars().count() + 2;
+    let marker_len = markers("1.2.3").chars().count() + 2;
     let request = update_pr_request(&content(&"a".repeat(MAX_BODY_CHARS - marker_len), "1.2.3")).unwrap();
     let body = request["body"].as_str().unwrap();
     assert_eq!(body.chars().count(), MAX_BODY_CHARS);
@@ -238,7 +258,7 @@ mod tests {
       "html_url": "https://github.com/acme/foo/pull/42",
       "head": { "ref": "doup/cargo/serde", "sha": "abc" },
       "base": { "ref": "main", "sha": "def" },
-      "body": "<!-- doup:version=1.2.3 -->\n\nBumps serde.",
+      "body": format!("{}\n\nBumps serde.", markers("1.2.3")),
       "state": "open",
     }))
     .unwrap();
@@ -247,6 +267,7 @@ mod tests {
     assert_eq!(pr.head_branch, "doup/cargo/serde");
     assert_eq!(pr.base_branch, "main");
     assert_eq!(pr.version, "1.2.3");
+    assert_eq!(pr.fingerprint, FINGERPRINT);
   }
 
   #[test]

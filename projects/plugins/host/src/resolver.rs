@@ -6,6 +6,18 @@ use doup_config::lock::{DoupLockFile, LOCK_FILE_NAME};
 use doup_config::repo::{DoupRepoPlugin, PluginRef};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use wasm_pkg_client::ContentDigest;
+
+/// A plugin's wasm module, as found by [`ModuleResolver::resolve`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedModule {
+  /// Where the module is on disk.
+  pub path: PathBuf,
+
+  /// The digest of the module's content, eg: `sha256:<hex>`. Identifies exactly what runs, whether the
+  /// module came from a package (its locked digest) or a path (the hash of the file).
+  pub digest: String,
+}
 
 /// Finds the wasm module a [`DoupRepoPlugin`] refers to:
 ///
@@ -35,24 +47,31 @@ impl ModuleResolver {
     Self { lock, lock_file, ..self }
   }
 
-  /// The path of `plugin`'s wasm module.
+  /// The path & digest of `plugin`'s wasm module.
   ///
   /// # Errors
   ///
-  /// [`PluginError::NotFound`] for a module that doesn't exist, [`PluginError::NotLocked`] for a package that
-  /// isn't in the lock file, or any error from [`PackageClient::fetch`].
-  pub async fn resolve(&self, plugin: &DoupRepoPlugin) -> Result<PathBuf, PluginError> {
+  /// [`PluginError::NotFound`] for a module that doesn't exist, [`PluginError::ReadModule`] for one that can't be
+  /// read, [`PluginError::NotLocked`] for a package that isn't in the lock file, or any error from
+  /// [`PackageClient::fetch`].
+  pub async fn resolve(&self, plugin: &DoupRepoPlugin) -> Result<ResolvedModule, PluginError> {
     let reference = plugin
       .reference()
       .map_err(|source| PluginError::InvalidReference { plugin: plugin.plugin.clone(), source: source.into() })?;
     match reference {
-      PluginRef::Module(path) => self.find_module(&plugin.plugin, path),
+      PluginRef::Module(path) => {
+        let path = self.find_module(&plugin.plugin, path)?;
+        let digest = file_digest(&path).await?;
+        Ok(ResolvedModule { path, digest })
+      }
       PluginRef::Package(spec) => {
         let locked = self
           .lock
           .find(&spec)
           .ok_or_else(|| PluginError::NotLocked { plugin: plugin.plugin.clone(), lock_file: self.lock_file.clone() })?;
-        self.packages.fetch(&spec, locked).await
+        // The download is verified against the locked digest, so there's no need to hash it again.
+        let path = self.packages.fetch(&spec, locked).await?;
+        Ok(ResolvedModule { path, digest: locked.digest.clone() })
       }
     }
   }
@@ -78,6 +97,15 @@ impl ModuleResolver {
   }
 }
 
+/// The `sha256:<hex>` digest of the file at `path`.
+async fn file_digest(path: &Path) -> Result<String, PluginError> {
+  use sha2::Digest;
+  let content =
+    tokio::fs::read(path).await.map_err(|source| PluginError::ReadModule { path: path.to_path_buf(), source })?;
+  let digest: ContentDigest = sha2::Sha256::new_with_prefix(&content).into();
+  Ok(digest.to_string())
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -100,9 +128,12 @@ mod tests {
   #[tokio::test]
   async fn modules_are_found_in_the_search_dirs() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("found.wasm"), b"").unwrap();
+    std::fs::write(dir.path().join("found.wasm"), b"hello").unwrap();
     let resolver = ModuleResolver::new(PackageClient::new(), vec![dir.path().to_path_buf()]);
-    assert_eq!(resolver.resolve(&plugin("found.wasm")).await.unwrap(), dir.path().join("found.wasm"));
+    let module = resolver.resolve(&plugin("found.wasm")).await.unwrap();
+    assert_eq!(module.path, dir.path().join("found.wasm"));
+    // `sha256sum` of "hello".
+    assert_eq!(module.digest, "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
   }
 
   #[tokio::test]
@@ -119,10 +150,13 @@ mod tests {
     );
 
     let mut lock = DoupLockFile::default();
-    lock.insert(&spec("test:plugin", "0.1.0"), client.lock(&spec("test:plugin", "0.1.0")).await.unwrap());
+    let locked = client.lock(&spec("test:plugin", "0.1.0")).await.unwrap();
+    let digest = locked.digest.clone();
+    lock.insert(&spec("test:plugin", "0.1.0"), locked);
     let resolver = resolver.with_lock(Arc::new(lock), PathBuf::from("/repo/doup.lock"));
-    let path = resolver.resolve(&plugin("test:plugin@0.1.0")).await.unwrap();
-    assert_eq!(std::fs::read(path).unwrap(), b"content");
+    let module = resolver.resolve(&plugin("test:plugin@0.1.0")).await.unwrap();
+    assert_eq!(std::fs::read(module.path).unwrap(), b"content");
+    assert_eq!(module.digest, digest);
 
     // A different requirement is a different lock entry.
     let err = resolver.resolve(&plugin("test:plugin@0.2")).await.unwrap_err();

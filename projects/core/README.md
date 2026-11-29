@@ -110,11 +110,18 @@ Then, for each update:
 | None                                                         | `CreatePr`                                             |
 | Open, someone other than doup has pushed to it               | `Skip`, never overwrite someone's work                 |
 | Open, at another version                                     | `UpdatePr`                                             |
+| Open, at this version, built by a different doup (see below) | `UpdatePr`, to pick up doup's fixes & improvements     |
 | Open, at this version, behind the default branch             | `UpdatePr`, to re-run its checks on the latest changes |
 | Open, at this version, up to date                            | `Skip`                                                 |
 | Closed (any of them) at this version                         | `Skip`, that's how a maintainer ignores a version      |
 | Closed or none, someone other than doup pushed to the branch | `Skip`, never overwrite someone's work                 |
 | Closed, at other versions only                               | `CreatePr`                                             |
+
+Every pull request records a `fingerprint::Fingerprint` of what built it: the host's `HOST_REVISION`, the start of the
+platform & ecosystem plugins' wasm digests (from `doup.lock` for packages, hashed for module paths) & a hash of each
+plugin's `with` as written in the config file (so rotating a secret never rebuilds anything). When it no longer matches,
+the pull request is rebuilt with `UpdateReason::DoupChanged`, saying what changed. **Bump `HOST_REVISION` whenever a
+change to the host should rebuild every open pull request**, eg: a change to the pull request body.
 
 A branch is in `RepoState::foreign_branches` when someone other than doup committed to it, or doup couldn't tell who
 did. Deleting such a branch is how a maintainer lets doup propose its update again.

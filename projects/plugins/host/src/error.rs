@@ -52,6 +52,10 @@ pub enum PluginError {
   #[error("failed to download plugin '{plugin}'")]
   Download { plugin: String, source: BoxError },
 
+  /// A module plugin was found but could not be read, to work out its digest.
+  #[error("failed to read plugin '{}'", path.display())]
+  ReadModule { path: PathBuf, source: std::io::Error },
+
   #[error("plugin '{plugin}' has an invalid digest in the lock file")]
   InvalidDigest { plugin: String, source: BoxError },
 

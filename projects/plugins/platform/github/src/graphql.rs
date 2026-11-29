@@ -4,7 +4,7 @@
 //! unit tested natively, without a wasm runtime.
 
 use crate::error::GithubError;
-use crate::{PullRequest, version};
+use crate::{PullRequest, marker};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -76,7 +76,8 @@ impl PrNode {
       url: self.url,
       head_branch: self.head_ref_name,
       base_branch: self.base_ref_name,
-      version: version::parse(self.body.as_deref()),
+      version: marker::parse(self.body.as_deref(), marker::VERSION),
+      fingerprint: marker::parse(self.body.as_deref(), marker::FINGERPRINT),
     }
   }
 }
@@ -164,8 +165,8 @@ mod tests {
     })
   }
 
-  fn summary(prs: &[PullRequest]) -> Vec<(i64, &str, &str)> {
-    prs.iter().map(|pr| (pr.number, pr.head_branch.as_str(), pr.version.as_str())).collect()
+  fn summary(prs: &[PullRequest]) -> Vec<(i64, &str, &str, &str)> {
+    prs.iter().map(|pr| (pr.number, pr.head_branch.as_str(), pr.version.as_str(), pr.fingerprint.as_str())).collect()
   }
 
   #[test]
@@ -195,14 +196,17 @@ mod tests {
     let data = json!({ "repository": { "pullRequests": {
       "pageInfo": { "hasNextPage": true, "endCursor": "next" },
       "nodes": [
-        node(1, "doup/cargo/serde", Some("<!-- doup:version=1.2.3 -->"), false),
+        node(1, "doup/cargo/serde", Some("<!-- doup:version=1.2.3 -->\n<!-- doup:fingerprint=host=1 -->"), false),
         node(2, "feature/thing", None, false),
         node(3, "doup/cargo/evil", None, true),
         node(4, "doup/cargo/tokio", None, false),
       ],
     }}});
     let page = parse_open_prs(data, "doup/").unwrap();
-    assert_eq!(summary(&page.pull_requests), [(1, "doup/cargo/serde", "1.2.3"), (4, "doup/cargo/tokio", "")]);
+    assert_eq!(
+      summary(&page.pull_requests),
+      [(1, "doup/cargo/serde", "1.2.3", "host=1"), (4, "doup/cargo/tokio", "", "")]
+    );
     assert_eq!(page.pull_requests[0].url, "https://github.com/acme/foo/pull/1");
     assert_eq!(page.pull_requests[0].base_branch, "main");
     assert_eq!(page.next_cursor.as_deref(), Some("next"));

@@ -56,7 +56,7 @@ matches the doup host you are targeting.
 package acme:my-plugin;
 
 world my-plugin {
-  include doup:plugin/ecosystem@0.2.0;
+  include doup:plugin/ecosystem@0.3.0;
 }
 ```
 
@@ -132,6 +132,11 @@ async fn inspect_branches(_head_branch_prefix: String) -> Result<RemoteBranches,
   Err(GuestError { kind: ErrorKind::Unsupported, message: "not implemented".into(), causes: Vec::new() })
 }
 ```
+
+A `platform` plugin must round-trip a pull request's `version` & `fingerprint`: whatever it's given in
+`pull-request-content` must come back, unchanged, in every `pull-request` it returns for that pull request (eg: the
+GitHub plugin keeps them in hidden comments in the body). doup compares the `fingerprint` to its own to rebuild a pull
+request when doup, a plugin, or a plugin's config changes, so dropping it rebuilds the pull request on every run.
 
 The config given to `configure` is the plugin's `with` from `doup.yaml`, merged over the repo config's top-level `with`,
 which is shared by every plugin (eg: `with: { github_token: ${env:GITHUB_TOKEN} }`). So it may hold keys meant for other

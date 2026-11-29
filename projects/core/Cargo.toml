@@ -10,6 +10,8 @@ doup-git = { path = "../git" }
 doup-plugin-host = { path = "../plugins/host" }
 futures = "0.3.34"
 semver = "1.0.28"
+serde_json = "1.0.154"
+sha2 = "0.10.9"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["sync", "rt", "macros"] }

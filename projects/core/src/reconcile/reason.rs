@@ -40,6 +40,10 @@ pub enum UpdateReason {
 
   /// The pull request proposes the right version, but its branch has fallen behind the default branch.
   BehindDefaultBranch,
+
+  /// The pull request proposes the right version, but doup has changed since it was built, see
+  /// [`crate::fingerprint`]. Never empty.
+  DoupChanged { changes: Vec<DoupChange> },
 }
 
 impl fmt::Display for UpdateReason {
@@ -48,12 +52,63 @@ impl fmt::Display for UpdateReason {
       Self::NewerVersion { previous } => {
         write!(f, "This pull request proposed {previous}, but a newer version is now available.")
       }
+      Self::DoupChanged { changes } if changes.contains(&DoupChange::Unrecorded) => write!(
+        f,
+        "This pull request was built by a version of doup that didn't record how it was built, so it was rebuilt \
+         to pick up any fixes and improvements since."
+      ),
+      Self::DoupChanged { changes } => {
+        let changes: Vec<String> = changes.iter().map(ToString::to_string).collect();
+        let changes = match changes.split_last() {
+          Some((last, [])) => last.clone(),
+          Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+          None => "doup changed".to_string(),
+        };
+        write!(f, "Since this pull request was built, {changes}, so it was rebuilt to pick up those changes.")
+      }
       Self::BehindDefaultBranch => write!(
         f,
         "This pull request had fallen behind the default branch, so it was rebuilt on top of it to run its checks \
          against the latest changes."
       ),
     }
+  }
+}
+
+/// What about doup changed since a pull request was built, see [`UpdateReason::DoupChanged`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DoupChange {
+  /// The host was updated, see [`crate::fingerprint::HOST_REVISION`].
+  Host,
+
+  /// The platform plugin's wasm module changed.
+  PlatformPlugin,
+
+  /// The platform plugin's `with` config changed.
+  PlatformConfig,
+
+  /// The wasm module of the ecosystem plugin that applies the update changed.
+  EcosystemPlugin,
+
+  /// The `with` config of the ecosystem plugin that applies the update changed.
+  EcosystemConfig,
+
+  /// The pull request doesn't record what built it (eg: it was built by an older doup), or the record can't be
+  /// read, so there's no telling what changed.
+  Unrecorded,
+}
+
+impl fmt::Display for DoupChange {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(match self {
+      Self::Host => "doup itself was updated",
+      Self::PlatformPlugin => "the platform plugin was updated",
+      Self::PlatformConfig => "the platform plugin's config changed",
+      Self::EcosystemPlugin => "the ecosystem plugin was updated",
+      Self::EcosystemConfig => "the ecosystem plugin's config changed",
+      Self::Unrecorded => "what built it wasn't recorded",
+    })
   }
 }
 
@@ -171,5 +226,32 @@ impl fmt::Display for DeleteReason {
       }
       Self::Orphaned => write!(f, "No pull request uses this branch and doup has no update to push to it."),
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn doup_changed(changes: &[DoupChange]) -> String {
+    UpdateReason::DoupChanged { changes: changes.to_vec() }.to_string()
+  }
+
+  #[test]
+  fn doup_changes_are_listed_as_a_sentence() {
+    assert_eq!(
+      doup_changed(&[DoupChange::Host]),
+      "Since this pull request was built, doup itself was updated, so it was rebuilt to pick up those changes."
+    );
+    assert_eq!(
+      doup_changed(&[DoupChange::Host, DoupChange::PlatformConfig, DoupChange::EcosystemPlugin]),
+      "Since this pull request was built, doup itself was updated, the platform plugin's config changed and the \
+       ecosystem plugin was updated, so it was rebuilt to pick up those changes."
+    );
+  }
+
+  #[test]
+  fn an_unrecorded_build_is_explained_on_its_own() {
+    assert!(doup_changed(&[DoupChange::Unrecorded]).contains("didn't record how it was built"));
   }
 }

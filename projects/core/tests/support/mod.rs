@@ -183,6 +183,7 @@ pub struct FakePr {
   pub title: String,
   pub body: String,
   pub version: String,
+  pub fingerprint: String,
   pub open: bool,
   pub comments: Vec<String>,
 }
@@ -195,6 +196,7 @@ impl FakePr {
       head_branch: self.head_branch.clone(),
       base_branch: self.base_branch.clone(),
       version: self.version.clone(),
+      fingerprint: self.fingerprint.clone(),
     }
   }
 }
@@ -212,6 +214,8 @@ pub struct FakePlatform {
   pub inspect: Mutex<Option<Inspect>>,
   /// How many times `inspect_branches` was answered.
   pub inspected: AtomicUsize,
+  /// The digest of the plugin's wasm module, change it to act as if the plugin was updated.
+  pub digest: Mutex<&'static str>,
 }
 
 impl std::fmt::Debug for FakePlatform {
@@ -253,6 +257,7 @@ impl FakePlatform {
       title: String::new(),
       body: String::new(),
       version: version.to_string(),
+      fingerprint: String::new(),
       open,
       comments: Vec::new(),
     });
@@ -260,20 +265,31 @@ impl FakePlatform {
   }
 }
 
+impl FakePr {
+  fn set_content(&mut self, content: &PullRequestContent) {
+    (self.base_branch, self.title, self.body) =
+      (content.base_branch.clone(), content.title.clone(), content.body.clone());
+    (self.version, self.fingerprint) = (content.version.clone(), content.fingerprint.clone());
+  }
+}
+
 impl Platform for FakePlatform {
+  fn digest(&self) -> &str {
+    *self.digest.lock().unwrap()
+  }
+
   async fn create_pr(&self, head_branch: &str, content: &PullRequestContent) -> Result<PullRequest, PluginError> {
     let number = self.add_pr(head_branch, &content.version, true);
     let mut prs = self.prs.lock().unwrap();
     let pr = prs.iter_mut().find(|pr| pr.number == number).unwrap();
-    (pr.base_branch, pr.title, pr.body) = (content.base_branch.clone(), content.title.clone(), content.body.clone());
+    pr.set_content(content);
     Ok(pr.to_pull_request())
   }
 
   async fn update_pr(&self, number: i64, content: &PullRequestContent) -> Result<PullRequest, PluginError> {
     let mut prs = self.prs.lock().unwrap();
     let pr = prs.iter_mut().find(|pr| pr.number == number && pr.open).ok_or_else(|| fake_error("update_pr"))?;
-    (pr.base_branch, pr.title, pr.body) = (content.base_branch.clone(), content.title.clone(), content.body.clone());
-    pr.version = content.version.clone();
+    pr.set_content(content);
     Ok(pr.to_pull_request())
   }
 
@@ -323,6 +339,8 @@ pub struct FakeEcosystem {
   pub apply_delay: Mutex<Duration>,
   applying: AtomicUsize,
   pub max_concurrent_applies: AtomicUsize,
+  /// The digest of the plugin's wasm module, change it to act as if the plugin was updated.
+  pub digest: Mutex<&'static str>,
 }
 
 impl FakeEcosystem {
@@ -345,6 +363,10 @@ impl FakeEcosystem {
 }
 
 impl Ecosystem for FakeEcosystem {
+  fn digest(&self) -> &str {
+    *self.digest.lock().unwrap()
+  }
+
   async fn discover_deps(&self, _workspace_dir: &Path) -> Result<Vec<Dependency>, PluginError> {
     Ok(self.dependencies.lock().unwrap().clone())
   }

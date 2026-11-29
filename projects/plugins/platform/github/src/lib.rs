@@ -17,8 +17,8 @@ mod config;
 mod error;
 mod graphql;
 mod http;
+mod marker;
 mod rest;
-mod version;
 
 struct DoupPlatformPluginGithub;
 

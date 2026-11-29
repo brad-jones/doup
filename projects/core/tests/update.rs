@@ -3,7 +3,7 @@
 
 mod support;
 
-use doup_core::reconcile::{CloseReason, CreateReason, DeleteReason, SkipReason, UpdateReason};
+use doup_core::reconcile::{CloseReason, CreateReason, DeleteReason, DoupChange, SkipReason, UpdateReason};
 use doup_core::{Action, ActionOutcome, RepoError, RepoReport, UpdateReport, Updater};
 use doup_git::UpdateBranch;
 use std::sync::atomic::Ordering;
@@ -210,6 +210,60 @@ macro_rules! update_tests {
       );
       assert!(remote.contains(&branch("serde", false), "main"));
       assert!(platform.pr(1).body.contains(&UpdateReason::BehindDefaultBranch.to_string()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rebuilds_a_pull_request_when_a_plugin_changes() {
+      let remote = Remote::new();
+      let (plugins, platform, ecosystem) = FakePlugins::single();
+      ecosystem.set("serde", "1.0.0", versions("1.1.0", None));
+      *ecosystem.digest.lock().unwrap() = "sha256:11111111";
+      updater(vec![remote.bot_repo()], &plugins).run().await;
+      let built_with = platform.pr(1).fingerprint;
+      assert!(!built_with.is_empty());
+
+      *ecosystem.digest.lock().unwrap() = "sha256:22222222";
+      let report = updater(vec![remote.bot_repo()], &plugins).run().await;
+      assert_success(&report);
+      let reason = UpdateReason::DoupChanged { changes: vec![DoupChange::EcosystemPlugin] };
+      assert!(
+        matches!(&only_repo(&report).actions()[..], [a] if matches!(a.action(), Action::UpdatePr { reason: r, .. } if *r == reason)),
+        "{:#?}",
+        summary(only_repo(&report))
+      );
+      let serde = platform.pr(1);
+      assert_ne!(serde.fingerprint, built_with);
+      assert!(serde.body.contains(&reason.to_string()), "{}", serde.body);
+
+      let report = updater(vec![remote.bot_repo()], &plugins).run().await;
+      assert!(
+        matches!(&only_repo(&report).actions()[..], [a] if matches!(a.action(), Action::Skip { reason: SkipReason::AlreadyProposed { .. }, .. })),
+        "{:#?}",
+        summary(only_repo(&report))
+      );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rebuilds_a_pull_request_when_a_plugins_config_changes() {
+      let remote = Remote::new();
+      let (plugins, platform, ecosystem) = FakePlugins::single();
+      ecosystem.set("serde", "1.0.0", versions("1.1.0", None));
+      updater(vec![remote.bot_repo()], &plugins).run().await;
+
+      let config = format!("platform:\n  use: {PLATFORM}\necosystems:\n  - use: {ECOSYSTEM}\n    with:\n      x: 1\n");
+      remote.commit("main", "dev@example.com", "doup.yaml", &config);
+      let report = updater(vec![remote.bot_repo()], &plugins).run().await;
+      assert_success(&report);
+      // Also behind the default branch, but doup changing says more about why it was rebuilt.
+      assert!(
+        matches!(&only_repo(&report).actions()[..], [a] if matches!(a.action(), Action::UpdatePr {
+          reason: UpdateReason::DoupChanged { changes }, ..
+        } if changes == &[DoupChange::EcosystemConfig])),
+        "{:#?}",
+        summary(only_repo(&report))
+      );
+      assert!(remote.contains(&branch("serde", false), "main"));
+      assert_eq!(platform.open_prs().len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1,4 +1,4 @@
-package doup:plugin@0.2.0;
+package doup:plugin@0.3.0;
 
 /// Types shared by every plugin world.
 interface types {
@@ -165,6 +165,14 @@ world platform {
     /// But it up to the platform plugin as to how this value is actually encoded into the PR.
     /// eg: PR Title or other means.
     version: string,
+
+    /// An opaque record of what built this pull request (eg: the host's revision, the plugins' digests
+    /// & config) exactly as given in `pull-request-content.fingerprint` when it was last created or updated.
+    /// The host compares it to its current fingerprint and rebuilds the pull request when they differ,
+    /// so it picks up fixes & improvements to doup itself.
+    ///
+    /// Empty when the pull request has none, eg: it was opened by an older doup.
+    fingerprint: string,
   }
 
   /// The parts of a pull request that doup controls, used to both create & update a PR.
@@ -182,6 +190,10 @@ world platform {
     /// The version number that this pull request is updating to, see `pull-request.version`.
     /// The platform must encode it so that it is returned as `pull-request.version` by every export.
     version: string,
+
+    /// See `pull-request.fingerprint`. Opaque to the platform, which must encode it so that it is returned,
+    /// unchanged, as `pull-request.fingerprint` by every export. It is never empty & never contains whitespace.
+    fingerprint: string,
   }
 
   /// How a branch differs from the default branch, see `inspect-branches`.
@@ -237,7 +249,7 @@ world platform {
   /// Opens a new pull request from `head-branch`, which has already been pushed, using `content`.
   export create-pr: async func(head-branch: string, content: pull-request-content) -> result<pull-request, guest-error>;
 
-  /// Replaces the base branch, title, body & version of the open pull request `number` with `content`.
+  /// Replaces the base branch, title, body, version & fingerprint of the open pull request `number` with `content`.
   /// The head branch of a pull request can not be changed, push to it instead.
   export update-pr: async func(number: s64, content: pull-request-content) -> result<pull-request, guest-error>;
 

@@ -28,6 +28,9 @@ pub enum GithubError {
   #[error("invalid version {0:?}, it must be non-empty without whitespace or `-->`")]
   InvalidVersion(String),
 
+  #[error("invalid fingerprint {0:?}, it must be non-empty without whitespace or `-->`")]
+  InvalidFingerprint(String),
+
   #[error("request to {url} failed")]
   Request { url: String, source: wasi_fetch::Error },
 
@@ -72,7 +75,9 @@ impl GithubError {
       Self::ParseConfig(_) | Self::ValidateConfig(_) | Self::AlreadyConfigured | Self::NotConfigured => {
         ErrorKind::InvalidConfig
       }
-      Self::InvalidPrNumber(_) | Self::Empty(_) | Self::InvalidVersion(_) => ErrorKind::InvalidInput,
+      Self::InvalidPrNumber(_) | Self::Empty(_) | Self::InvalidVersion(_) | Self::InvalidFingerprint(_) => {
+        ErrorKind::InvalidInput
+      }
       Self::Status { status: 404, .. } | Self::RepositoryNotFound | Self::NoDefaultBranch => ErrorKind::NotFound,
       Self::Request { .. } | Self::ReadBody { .. } | Self::Status { .. } | Self::Graphql(_) => ErrorKind::Http,
       Self::InvalidJson { .. } | Self::InvalidGraphql(_) | Self::NoData | Self::InvalidResponse { .. } => {

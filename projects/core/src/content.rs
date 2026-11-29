@@ -36,6 +36,7 @@ pub fn pr_content(
     title: commit_message(update),
     body: pr_body(update, notes, reason),
     version: update.target.version.clone(),
+    fingerprint: update.fingerprint.to_string(),
   }
 }
 
@@ -242,6 +243,7 @@ fn html(value: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::fingerprint::{Fingerprint, PluginFingerprint};
   use crate::reconcile::Target;
   use doup_config::repo::DoupRepoPlugin;
   use doup_plugin_host::ecosystem_plugin::{Dependency, Occurrence};
@@ -262,6 +264,10 @@ mod tests {
       },
       target,
       companion,
+      fingerprint: Fingerprint::new(
+        PluginFingerprint::new("sha256:aa", None),
+        PluginFingerprint::new("sha256:bb", None),
+      ),
     }
   }
 
@@ -282,6 +288,7 @@ mod tests {
     assert_eq!(commit_message(&next()), "chore(doup): update serde from 1.0.0 to 1.1.0");
     let content = pr_content("main", &latest(), Some(&[]), None);
     assert_eq!(content.title, "chore(doup): update serde from 1.0.0 to 2.0.0");
+    assert_eq!(content.fingerprint, latest().fingerprint.to_string());
     assert_eq!((content.base_branch.as_str(), content.version.as_str()), ("main", "2.0.0"));
   }
 
