@@ -6,16 +6,16 @@ version = 1
 name = "doup:ecosystem-plugin-cargo"
 
 [[packages.versions]]
-requirement = "^0.2.0"
-version = "0.2.0"
-digest = "sha256:49f467a9a06a064984a5e3136c4322809b8016202d3ea174ee882892dc48bd76"
-size = 2762608
+requirement = "^0.3.0"
+version = "0.3.0"
+digest = "sha256:c0810f2f85cd4b8e40975bc0db370e579c11d86df957cca4b0f2865cc9a27298"
+size = 2762701
 
 [[packages]]
 name = "doup:platform-plugin-github"
 
 [[packages.versions]]
-requirement = "^0.2.0"
-version = "0.2.0"
-digest = "sha256:a9c8141178784cee30c12f030b7c691efa9a0e33d21874fa2c69a7e82dbc3f78"
-size = 1549414
+requirement = "^0.3.0"
+version = "0.3.0"
+digest = "sha256:b0c52a1dab63002f973cca421813681cd2760463a32fec43b9d5731469c18251"
+size = 1568140
