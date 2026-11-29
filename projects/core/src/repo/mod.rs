@@ -240,6 +240,11 @@ impl<L: PluginLoader> RepoJob<L> {
     let base_branch = (!self.dry_run).then_some(default_branch);
     info!(branches = branches.len(), open_prs = open_prs.len(), closed_prs = closed_prs.len(), "found existing work");
 
+    let foreign_branches = head_statuses
+      .iter()
+      .filter(|(_, status)| **status == HeadStatus::ForeignCommits)
+      .map(|(branch, _)| branch.clone())
+      .collect();
     let open = open_prs.into_iter().map(|pr| ExistingPr {
       number: PrNumber::new(pr.number),
       version: pr.version,
@@ -255,7 +260,8 @@ impl<L: PluginLoader> RepoJob<L> {
       state: PrState::Closed,
       head_status: HeadStatus::UpToDate,
     });
-    let state = RepoState { candidates, prs: open.chain(closed).collect(), branches, protected_branches };
+    let prs = open.chain(closed).collect();
+    let state = RepoState { candidates, prs, branches, protected_branches, foreign_branches };
     Ok(Observed { state, base_branch, tips })
   }
 }

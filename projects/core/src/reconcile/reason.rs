@@ -71,6 +71,10 @@ pub enum SkipReason {
   /// The pull request `number`, proposing this exact version, was closed without being merged. That's how
   /// maintainers tell doup to ignore a version.
   PreviouslyClosed { number: PrNumber },
+
+  /// There's no open pull request for this update, but someone other than doup has pushed to its branch (or doup
+  /// couldn't tell who had), so pushing the update to it would throw their work away.
+  ForeignBranch,
 }
 
 impl fmt::Display for SkipReason {
@@ -88,6 +92,11 @@ impl fmt::Display for SkipReason {
         f,
         "Pull request {number}, which proposed this version, was closed without being merged, so doup won't \
          propose it again."
+      ),
+      Self::ForeignBranch => write!(
+        f,
+        "This update's branch has commits that doup didn't make, or couldn't tell who made, so doup is leaving it \
+         alone rather than overwrite them. Delete the branch for doup to propose this update again."
       ),
     }
   }

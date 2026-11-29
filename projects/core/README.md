@@ -105,15 +105,19 @@ update available gets up to two updates, each with a branch (`doup/<plugin>/<nex
 
 Then, for each update:
 
-| Existing pull request on its branch              | Action                                                 |
-| ------------------------------------------------ | ------------------------------------------------------ |
-| None                                             | `CreatePr`                                             |
-| Open, someone other than doup has pushed to it   | `Skip`, never overwrite someone's work                 |
-| Open, at another version                         | `UpdatePr`                                             |
-| Open, at this version, behind the default branch | `UpdatePr`, to re-run its checks on the latest changes |
-| Open, at this version, up to date                | `Skip`                                                 |
-| Closed (any of them) at this version             | `Skip`, that's how a maintainer ignores a version      |
-| Closed, at other versions only                   | `CreatePr`                                             |
+| Existing pull request on its branch                          | Action                                                 |
+| ------------------------------------------------------------ | ------------------------------------------------------ |
+| None                                                         | `CreatePr`                                             |
+| Open, someone other than doup has pushed to it               | `Skip`, never overwrite someone's work                 |
+| Open, at another version                                     | `UpdatePr`                                             |
+| Open, at this version, behind the default branch             | `UpdatePr`, to re-run its checks on the latest changes |
+| Open, at this version, up to date                            | `Skip`                                                 |
+| Closed (any of them) at this version                         | `Skip`, that's how a maintainer ignores a version      |
+| Closed or none, someone other than doup pushed to the branch | `Skip`, never overwrite someone's work                 |
+| Closed, at other versions only                               | `CreatePr`                                             |
+
+A branch is in `RepoState::foreign_branches` when someone other than doup committed to it, or doup couldn't tell who
+did. Deleting such a branch is how a maintainer lets doup propose its update again.
 
 Then cleanup:
 

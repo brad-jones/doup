@@ -85,6 +85,11 @@ pub struct RepoState {
   /// eg: the branches of a dependency whose versions could not be looked up, as there is no telling
   /// whether its pull requests are still wanted.
   pub protected_branches: HashSet<String>,
+
+  /// The branches on `origin` starting with [`DOUP_BRANCH_PREFIX`] that someone other than doup has committed to,
+  /// or whose authors couldn't be told. An update is never pushed to one, even without an open pull request (eg:
+  /// its pull request was closed then someone pushed to it), as that would overwrite their work.
+  pub foreign_branches: HashSet<String>,
 }
 
 /// Decides what doup should do about `state`. This function is pure & must stay pure.
@@ -107,7 +112,7 @@ pub fn reconcile(state: &RepoState) -> Vec<Action> {
       known_branches.insert(branch.to_string(), (kind, candidate));
     }
     for update in planned_updates(candidate) {
-      let (action, claimed) = reconcile_update(update, &state.prs);
+      let (action, claimed) = reconcile_update(update, &state.prs, &state.foreign_branches);
       claimed_prs.extend(claimed);
       actions.push(action);
     }
@@ -178,7 +183,11 @@ fn planned_updates(candidate: &Candidate) -> Vec<PlannedUpdate> {
 }
 
 /// Decides what to do about one update, returning the open pull request it claims (so it's not closed), if any.
-fn reconcile_update(update: PlannedUpdate, prs: &[ExistingPr]) -> (Action, Option<PrNumber>) {
+fn reconcile_update(
+  update: PlannedUpdate,
+  prs: &[ExistingPr],
+  foreign_branches: &HashSet<String>,
+) -> (Action, Option<PrNumber>) {
   let branch = update.branch();
   let prs = prs.iter().filter(|pr| pr.head_branch == branch);
 
@@ -199,6 +208,11 @@ fn reconcile_update(update: PlannedUpdate, prs: &[ExistingPr]) -> (Action, Optio
   // Any closed pull request at this version means it was deliberately ignored, not just the most recent one.
   if let Some(pr) = prs.clone().find(|pr| pr.version == update.target.version) {
     return (Action::Skip { update, reason: SkipReason::PreviouslyClosed { number: pr.number } }, None);
+  }
+
+  // Creating the pull request would first force push the update over whatever is on the branch.
+  if foreign_branches.contains(&branch) {
+    return (Action::Skip { update, reason: SkipReason::ForeignBranch }, None);
   }
 
   let reason = match prs.max_by_key(|pr| pr.number) {
@@ -275,6 +289,7 @@ mod tests {
       prs,
       branches: branches.iter().map(|b| b.to_string()).collect(),
       protected_branches: HashSet::new(),
+      foreign_branches: HashSet::new(),
     }
   }
 
@@ -412,6 +427,47 @@ mod tests {
   }
 
   #[test]
+  fn an_update_is_never_pushed_over_a_foreign_branch_without_an_open_pr() {
+    let next = branch(false);
+    // Never opened, or its pull request was closed (at another version) before someone pushed to it.
+    for prs in [vec![], vec![closed(3, "1.0.5", &next)]] {
+      let mut state = state(vec![candidate(versions("1.1.0", None))], prs, &[]);
+      state.foreign_branches.insert(next.clone());
+      let actions = reconcile(&state);
+      assert!(
+        matches!(&actions[..], [Action::Skip { reason: SkipReason::ForeignBranch, .. }]),
+        "{:?}",
+        summaries(&actions)
+      );
+    }
+  }
+
+  #[test]
+  fn a_version_closed_on_a_foreign_branch_is_still_skipped_as_closed() {
+    let next = branch(false);
+    let mut state = state(vec![candidate(versions("1.1.0", None))], vec![closed(3, "1.1.0", &next)], &[]);
+    state.foreign_branches.insert(next);
+    let actions = reconcile(&state);
+    assert!(
+      matches!(&actions[..], [Action::Skip { reason: SkipReason::PreviouslyClosed { number }, .. }] if number.get() == 3),
+      "{:?}",
+      summaries(&actions)
+    );
+  }
+
+  #[test]
+  fn only_the_update_on_a_foreign_branch_is_skipped() {
+    let mut state = state(vec![candidate(versions("1.1.0", Some("2.0.0")))], vec![], &[]);
+    state.foreign_branches.insert(branch(true));
+    let actions = reconcile(&state);
+    assert!(
+      matches!(&actions[..], [Action::CreatePr { .. }, Action::Skip { reason: SkipReason::ForeignBranch, .. }]),
+      "{:?}",
+      summaries(&actions)
+    );
+  }
+
+  #[test]
   fn the_branch_of_a_closed_pr_is_deleted_once_unused() {
     let next = branch(false);
     let actions =
@@ -495,6 +551,7 @@ mod tests {
       SkipReason::AlreadyProposed { number }.to_string(),
       SkipReason::ForeignCommits { number }.to_string(),
       SkipReason::PreviouslyClosed { number }.to_string(),
+      SkipReason::ForeignBranch.to_string(),
       CloseReason::UpToDate.to_string(),
       CloseReason::NoUpdateWithinConstraints.to_string(),
       CloseReason::LatestWithinConstraints.to_string(),

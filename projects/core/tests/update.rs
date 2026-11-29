@@ -235,6 +235,29 @@ macro_rules! update_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn never_pushes_over_someones_work_on_the_branch_of_a_closed_pull_request() {
+      let remote = Remote::new();
+      let (plugins, platform, ecosystem) = FakePlugins::single();
+      ecosystem.set("serde", "1.0.0", versions("1.1.0", None));
+      updater(vec![remote.bot_repo()], &plugins).run().await;
+      platform.prs.lock().unwrap()[0].open = false;
+
+      let serde = branch("serde", false);
+      remote.commit(&serde, "someone@example.com", "fix.txt", "a fix");
+      let tip = remote.tip(&serde);
+      ecosystem.set("serde", "1.0.0", versions("1.2.0", None));
+      let report = updater(vec![remote.bot_repo()], &plugins).run().await;
+      assert_success(&report);
+      assert!(
+        matches!(&only_repo(&report).actions()[..], [a] if matches!(a.action(), Action::Skip { reason: SkipReason::ForeignBranch, .. })),
+        "{:#?}",
+        summary(only_repo(&report))
+      );
+      assert_eq!(remote.tip(&serde), tip);
+      assert_eq!(platform.prs().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_closed_pull_request_ignores_its_version_and_its_branch_is_cleaned_up() {
       let remote = Remote::new();
       let (plugins, platform, ecosystem) = FakePlugins::single();
