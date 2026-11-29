@@ -165,12 +165,10 @@ tasks:
       - build:cli
       - build:plugins
     env:
+      GITHUB_TOKEN:
+        sh: gh auth token -u brad-jones
       DOUP_REPO_PLATFORM__USE: "{{.TASKFILE_DIR}}/target/wasm32-wasip3/release/doup_platform_plugin_github.wasm"
-      DOUP_REPO_PLATFORM__WITH__GITHUB_TOKEN:
-        sh: gh auth token -u brad-jones
       DOUP_REPO_ECOSYSTEMS__0__USE: "{{.TASKFILE_DIR}}/target/wasm32-wasip3/release/doup_ecosystem_plugin_cargo.wasm"
-      DOUP_REPO_ECOSYSTEMS__0__WITH__GITHUB_TOKEN:
-        sh: gh auth token -u brad-jones
     cmds:
       - ./target/release/doup{{if eq OS "windows"}}.exe{{end}} update --local {{.CLI_ARGS}}
 

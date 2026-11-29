@@ -348,7 +348,7 @@ macro_rules! update_tests {
       let remote = Remote::new();
       let local = remote.checkout();
       let (plugins, ..) = FakePlugins::single();
-      let auth = doup_config::bot::DoupBotRepoAuth::Https { user: "u".into(), pass: "p".into() };
+      let auth = doup_config::bot::DoupBotRepoAuth::Https(doup_config::bot::HttpsAuth { user: "u".into(), pass: "p".into() });
       let other = doup_config::bot::DoupBotRepo { origin: "https://example.com/a/b.git".into(), auth: Some(auth) };
 
       // Https auth can't be used with a file:// origin, so the clone only fails when the auth is picked up.
@@ -359,6 +359,37 @@ macro_rules! update_tests {
       assert_eq!(report.repos().len(), 1);
       let err = only_repo(&report).error();
       assert!(matches!(err, Some(RepoError::Clone(err)) if matches!(**err, doup_git::GitError::AuthMismatch { .. })));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn repo_configs_may_only_reference_the_env_vars_the_bot_allows() {
+      use doup_config::ConfigError;
+      let remote = Remote::new();
+      let config = format!(
+        "with:\n  token: ${{env:DOUP_TEST_UNSET}}\nplatform:\n  use: {PLATFORM}\necosystems:\n  - use: {ECOSYSTEM}\n"
+      );
+      remote.commit("main", "dev@example.com", "doup.yaml", &config);
+      let (plugins, ..) = FakePlugins::single();
+      let not_allowed = |report: &UpdateReport| {
+        matches!(only_repo(report).error(), Some(RepoError::Config(ConfigError::EnvVarNotAllowed { .. })))
+      };
+      let unset = |report: &UpdateReport| {
+        matches!(only_repo(report).error(), Some(RepoError::Config(ConfigError::UnsetEnvVar { .. })))
+      };
+
+      // A var that is not allowed is never read, so it fails whether it is set or not.
+      let report = updater(vec![remote.bot_repo()], &plugins).run().await;
+      assert!(not_allowed(&report), "{report:?}");
+
+      // Once allowed it is read, & as it is unset, fails on that instead.
+      let allow = doup_config::bot::RepoEnv::Allow(["DOUP_TEST_UNSET".to_string()].into());
+      let report = updater(vec![remote.bot_repo()], &plugins).repo_env(allow).run().await;
+      assert!(unset(&report), "{report:?}");
+
+      // The checkout in local mode is the user's own, so may reference any var.
+      let local = remote.checkout();
+      let report = updater(Vec::new(), &plugins).local(&local).await.unwrap().run().await;
+      assert!(unset(&report), "{report:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

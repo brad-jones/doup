@@ -72,9 +72,9 @@ jobs:
       - name: 🚀 Update Dependencies with Doup
         run: doup update
         env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           DOUP_BOT_GIT_BACKEND: grit
+          DOUP_BOT_AUTH__HTTPS__USER: x-access-token
+          DOUP_BOT_AUTH__HTTPS__PASS: ${env:GITHUB_TOKEN}
+          DOUP_BOT_REPO_ENV__0: GITHUB_TOKEN
           DOUP_BOT_REPOS__0__ORIGIN: https://github.com/${{ github.repository }}.git
-          DOUP_BOT_REPOS__0__AUTH__USER: x-access-token
-          DOUP_BOT_REPOS__0__AUTH__PASS: ${{ steps.app-token.outputs.token }}
-          DOUP_REPO_0_PLATFORM__WITH__GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-          DOUP_REPO_0_ECOSYSTEMS__0__WITH__GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}

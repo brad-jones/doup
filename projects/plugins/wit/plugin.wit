@@ -178,6 +178,8 @@ world platform {
   }
 
   /// Called once, before any other export, with the repo config's `with` as a JSON object string.
+  /// It has the repo config's top-level `with`, shared by every plugin, merged in, so keys the plugin
+  /// does not know are meant for another plugin & must be ignored rather than rejected.
   ///
   /// Its only job is to parse & validate that config and keep the result in the component's own memory
   /// for later exports to use, returning a `guest-error` if the config is invalid.
@@ -294,6 +296,8 @@ world ecosystem {
   }
 
   /// Called once, before any other export, with the repo config's `with` as a JSON object string.
+  /// It has the repo config's top-level `with`, shared by every plugin, merged in, so keys the plugin
+  /// does not know are meant for another plugin & must be ignored rather than rejected.
   ///
   /// Its only job is to parse & validate that config and keep the result in the component's own memory
   /// for later exports to use, returning a `guest-error` if the config is invalid.

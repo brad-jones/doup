@@ -7,7 +7,7 @@ use crate::error::{DependencyError, RepoError};
 use crate::plugins::{Ecosystem, LoadContext, Platform, PluginLoader};
 use crate::reconcile::{Action, Candidate, ExistingPr, HeadStatus, PrNumber, PrState, RepoState, reconcile};
 use crate::report::{ActionOutcome, ActionReport, RepoReport};
-use doup_config::bot::{DoupBotRepo, DoupBotRepoAuth};
+use doup_config::bot::{DoupBotRepo, DoupBotRepoAuth, HttpsAuth, RepoEnv, SshAuth};
 use doup_config::file::ConfigFile;
 use doup_config::lock::{DoupLockFile, LOCK_FILE_NAME};
 use doup_config::repo::{DoupRepoConfigFile, DoupRepoPlugin};
@@ -30,6 +30,8 @@ pub(crate) struct RepoJob<L> {
   pub(crate) env_scope: Option<String>,
   /// Where the repo's config, lock file & module plugins are read from, as they are, instead of the clone.
   pub(crate) config_dir: Option<PathBuf>,
+  /// Which env vars the repo's config may reference.
+  pub(crate) repo_env: Arc<RepoEnv>,
   pub(crate) origin: String,
   pub(crate) git: Git,
   pub(crate) plugins: Arc<L>,
@@ -115,7 +117,9 @@ impl<L: PluginLoader> RepoJob<L> {
 
   /// Loads the repo's doup config from `dir`, along with where its plugins are found.
   fn load_config(&self, dir: &Path) -> Result<(DoupRepoConfigFile, LoadContext), RepoError> {
-    let loaded = DoupRepoConfigFile::load(Some(dir), self.env_scope.as_deref()).map_err(RepoError::Config)?;
+    let allow = |name: &str| self.repo_env.allows(name);
+    let loaded =
+      DoupRepoConfigFile::load_allowing(Some(dir), self.env_scope.as_deref(), &allow).map_err(RepoError::Config)?;
     let context = load_context(loaded.file.as_ref(), dir)?;
     Ok((loaded.merged, context))
   }
@@ -284,9 +288,11 @@ fn load_context(file: Option<&DoupRepoConfigFile>, workspace: &Path) -> Result<L
 fn clone_auth(repo: &DoupBotRepo) -> Result<Option<Auth>, RepoError> {
   Ok(match &repo.auth {
     None => None,
-    Some(DoupBotRepoAuth::Https { user, pass }) => Some(Auth::Https { user: user.clone(), pass: pass.clone() }),
-    Some(DoupBotRepoAuth::Ssh { key: Some(key), .. }) => Some(Auth::Ssh { key: key.clone() }),
-    Some(DoupBotRepoAuth::Ssh { key: None, .. }) => return Err(RepoError::SshKeyNotLoaded),
+    Some(DoupBotRepoAuth::Https(HttpsAuth { user, pass })) => {
+      Some(Auth::Https { user: user.clone(), pass: pass.clone() })
+    }
+    Some(DoupBotRepoAuth::Ssh(SshAuth { key: Some(key), .. })) => Some(Auth::Ssh { key: key.clone() }),
+    Some(DoupBotRepoAuth::Ssh(SshAuth { key: None, .. })) => return Err(RepoError::SshKeyNotLoaded),
   })
 }
 

@@ -38,9 +38,9 @@ pub enum ConfigError {
   #[error("failed to serialize config as YAML")]
   SerializeYaml(#[source] serde_saphyr::SerializeError),
 
-  /// Boxed as a `ValidationError` is large and would bloat every `Result`.
+  /// The violation's message never includes the offending value, as it may be a (resolved) secret.
   #[error("config does not match its schema")]
-  Schema(#[source] Box<jsonschema::ValidationError<'static>>),
+  Schema(#[source] SchemaViolation),
 
   #[error("config matched its schema but could not be deserialized")]
   Deserialize(#[source] serde_json::Error),
@@ -53,6 +53,22 @@ pub enum ConfigError {
     "env var '{name}' is not a valid config path: segments are separated by `__` and must not be empty, or start or end with `_`"
   )]
   InvalidEnvVar { name: String },
+
+  /// `pointer` is the JSON pointer of the value holding the reference, eg: `/repos/0/auth/pass`.
+  #[error(
+    "env var '{name}' is not set, it is referenced by the config at '{pointer}' (use `${{env:{name}:-default}}` to make it optional)"
+  )]
+  UnsetEnvVar { name: String, pointer: String },
+
+  /// The value itself is left out, as it may hold a secret.
+  #[error("invalid env var reference in the config at '{pointer}': {reason}")]
+  InvalidInterpolation { pointer: String, reason: &'static str },
+
+  /// See [`ConfigFile::load_allowing`](crate::file::ConfigFile::load_allowing), eg: the bot config's `repo_env`.
+  #[error(
+    "env var '{name}' may not be referenced by the config at '{pointer}' (for a repo config, the bot config's `repo_env` must allow it)"
+  )]
+  EnvVarNotAllowed { name: String, pointer: String },
 
   /// `path` is the `key_path` as written; `searched` is every place it was looked for, in order.
   #[error("key file '{}' not found, looked for {}", path.display(), quoted_paths(searched))]
@@ -81,6 +97,37 @@ pub enum ConfigError {
 
   #[error("lock file version {version} is not supported, it was probably written by a newer doup")]
   UnsupportedLockVersion { version: u64 },
+}
+
+/// Why a config does not match its schema, see [`ConfigError::Schema`].
+///
+/// Says where the violation is (a JSON pointer) but masks the offending value, as it may be a secret, eg: a
+/// password resolved from `${env:...}`. So, unlike a `jsonschema::ValidationError`, it never holds the value.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}{}", location(pointer))]
+pub struct SchemaViolation {
+  pointer: String,
+  message: String,
+}
+
+impl SchemaViolation {
+  /// The JSON pointer of the value that violates the schema, eg: `/repos/0/auth`. Empty for the whole config.
+  pub fn pointer(&self) -> &str {
+    &self.pointer
+  }
+}
+
+impl From<jsonschema::ValidationError<'_>> for SchemaViolation {
+  fn from(error: jsonschema::ValidationError<'_>) -> Self {
+    Self { pointer: error.instance_path().to_string(), message: error.masked().to_string() }
+  }
+}
+
+fn location(pointer: &str) -> String {
+  match pointer {
+    "" => String::new(),
+    pointer => format!(" (at '{pointer}')"),
+  }
 }
 
 fn key_label(path: &Option<PathBuf>) -> String {

@@ -1,3 +1,4 @@
+use super::interpolate::{self, Vars};
 use super::{ConfigError, env};
 use jsonschema::ValidationError;
 use serde::{Serialize, de::DeserializeOwned};
@@ -6,21 +7,37 @@ use std::env::current_dir;
 use std::fs::{read_to_string, write};
 use std::path::{Path, PathBuf};
 
+/// Which view of a config a value belongs to, see [`ConfigFile::hydrate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+  /// Exactly as written, `${env:...}` references and all. Can be saved without leaking secrets.
+  Literal,
+
+  /// With env overrides merged, `${env:...}` references resolved & config wide defaults
+  /// (eg: the repo config's top-level `with`) applied. The view to read config from.
+  Resolved,
+}
+
 /// The result of [`ConfigFile::load`].
 #[derive(Debug)]
 pub struct Loaded<T> {
-  /// Exactly what is in the file, env overrides excluded. Keeps its source so `save` works.
+  /// Exactly what is in the file ([`View::Literal`]), env overrides excluded. Keeps its source so `save` works.
   /// `None` when no config file was found.
   pub file: Option<T>,
 
-  /// The file with env overrides applied. Has no source, so it can never be saved.
+  /// The file with env overrides applied ([`View::Resolved`]). Has no source, so it can never be saved.
   pub merged: T,
 }
 
 /// [`ConfigFile::load`] with the env supplied by the caller rather than read from the process.
-/// The env is merged over the file before validating, so it may be a partial override.
+/// `env` is merged over the file before validating, so it may be a partial override.
+/// `vars` looks up the env vars that `${env:...}` references resolve to.
 /// A free function (not a trait method) so it stays out of the trait's public API; tests use it.
-pub(super) fn load_with_env<T: ConfigFile>(start_dir: Option<&Path>, env: Value) -> Result<Loaded<T>, ConfigError> {
+pub(super) fn load_with_env<T: ConfigFile>(
+  start_dir: Option<&Path>,
+  env: Value,
+  vars: Vars<'_>,
+) -> Result<Loaded<T>, ConfigError> {
   let file = match T::locate_file(start_dir)? {
     Some(path) => Some(T::from_file(&path)?),
     None => None,
@@ -34,9 +51,29 @@ pub(super) fn load_with_env<T: ConfigFile>(start_dir: Option<&Path>, env: Value)
   // `source` is `#[serde(skip)]` so the merged instance comes back without one, but relative
   // paths in it (from the file or the env) still resolve against the file's dir.
   let base_dir = file.as_ref().and_then(ConfigFile::source).and_then(Path::parent);
-  let merged = T::validated(merged, base_dir)?;
+  let merged = resolved(merged, base_dir, vars)?;
 
   Ok(Loaded { file, merged })
+}
+
+/// Builds the [`View::Resolved`] view of `instance`: resolves its `${env:...}` references with `vars`, then
+/// validates, deserializes & hydrates it like [`ConfigFile::validated`], before applying config wide defaults.
+pub(super) fn resolved<T: ConfigFile>(
+  mut instance: Value,
+  base_dir: Option<&Path>,
+  vars: Vars<'_>,
+) -> Result<T, ConfigError> {
+  interpolate::resolve(&mut instance, vars)?;
+  let mut config = deserialize::<T>(instance, base_dir, View::Resolved)?;
+  config.apply_defaults();
+  Ok(config)
+}
+
+fn deserialize<T: ConfigFile>(instance: Value, base_dir: Option<&Path>, view: View) -> Result<T, ConfigError> {
+  (T::VALIDATE)(&instance).map_err(|e| ConfigError::Schema(e.into()))?;
+  let mut config: T = serde_json::from_value(instance).map_err(ConfigError::Deserialize)?;
+  config.hydrate(base_dir, view)?;
+  Ok(config)
 }
 
 pub trait ConfigFile: Serialize + DeserializeOwned + Sized {
@@ -68,9 +105,16 @@ pub trait ConfigFile: Serialize + DeserializeOwned + Sized {
   ///
   /// `base_dir` is the dir of the config file the values came from, if any, for resolving
   /// relative paths against.
-  fn hydrate(&mut self, _base_dir: Option<&Path>) -> Result<(), ConfigError> {
+  ///
+  /// In the [`View::Literal`] view values may still hold `${env:...}` references, which are only
+  /// resolved in the [`View::Resolved`] view, so values using that syntax should be left alone.
+  fn hydrate(&mut self, _base_dir: Option<&Path>, _view: View) -> Result<(), ConfigError> {
     Ok(())
   }
+
+  /// Runs on the [`View::Resolved`] view only, after [`Self::hydrate`], to fill values in from config wide
+  /// defaults, eg: the repo config's top-level `with`. The literal view is left as written so it can be saved.
+  fn apply_defaults(&mut self) {}
 
   /// Recurses up from the given start_dir (defaulting to the current working directory)
   /// looking for the standard doup config file names, returning the first match otherwise None.
@@ -106,10 +150,27 @@ pub trait ConfigFile: Serialize + DeserializeOwned + Sized {
   /// The merged result must still satisfy the schema as a whole, so an override that produces an
   /// invalid combination (eg: adding a `pass` to a repo whose file entry uses a `key`) is an error.
   ///
+  /// `${env:...}` references in the merged result (from the file or the env) are resolved against the
+  /// process environment, see [`View::Resolved`]. The `file` instance keeps them as written.
+  ///
   /// Most of the time if you are just reading config, you will want the `merged` instance.
   /// If you want to persist any changes to the config, use the returned `file` instance.
   fn load(start_dir: Option<&Path>, env_prefix: Option<&str>) -> Result<Loaded<Self>, ConfigError> {
-    load_with_env(start_dir, env::env_value(Self::ENV_PREFIX, env_prefix)?)
+    load_with_env(start_dir, env::env_value(Self::ENV_PREFIX, env_prefix)?, Vars::process())
+  }
+
+  /// [`Self::load`], except that `${env:...}` references may only name env vars that `allow` returns true for. Use it
+  /// when the config is less trusted than the process, eg: a repo's config, written by anyone who can commit to it,
+  /// shouldn't be able to read every secret the bot has.
+  ///
+  /// A reference to a var that is not allowed is never read: it is treated as unset when it has a default
+  /// (`${env:NAME:-default}`), otherwise it fails with [`ConfigError::EnvVarNotAllowed`].
+  fn load_allowing(
+    start_dir: Option<&Path>,
+    env_prefix: Option<&str>,
+    allow: &dyn Fn(&str) -> bool,
+  ) -> Result<Loaded<Self>, ConfigError> {
+    load_with_env(start_dir, env::env_value(Self::ENV_PREFIX, env_prefix)?, Vars::process().allowing(allow))
   }
 
   /// Saves the config back to the file it was loaded from.
@@ -153,11 +214,12 @@ pub trait ConfigFile: Serialize + DeserializeOwned + Sized {
   /// Takes a parsed json value, validates it against the the json schema,
   /// returning the final type if valid or the json schema validation errors.
   /// `base_dir` is passed on to [`Self::hydrate`].
-  fn validated(instance: Value, base_dir: Option<&Path>) -> Result<Self, ConfigError> {
-    (Self::VALIDATE)(&instance).map_err(|e| ConfigError::Schema(Box::new(e.to_owned())))?;
-    let mut config: Self = serde_json::from_value(instance).map_err(ConfigError::Deserialize)?;
-    config.hydrate(base_dir)?;
-    Ok(config)
+  ///
+  /// The result is the [`View::Literal`] view: `${env:...}` references are checked to be well formed
+  /// but kept as written, and no config wide defaults are applied.
+  fn validated(mut instance: Value, base_dir: Option<&Path>) -> Result<Self, ConfigError> {
+    interpolate::check(&mut instance)?;
+    deserialize(instance, base_dir, View::Literal)
   }
 
   /// Hydrates a new instance of the config file from a JSON string.
@@ -184,9 +246,9 @@ pub trait ConfigFile: Serialize + DeserializeOwned + Sized {
 
   /// Hydrates a new instance of the config file from the process environment alone.
   /// Env values are always strings and keys are lowercased, see [`env::env_value`].
-  /// `env_prefix` is layered over `ENV_PREFIX` as per `load`.
+  /// `env_prefix` is layered over `ENV_PREFIX` as per `load`. The result is the [`View::Resolved`] view.
   fn from_env(env_prefix: Option<&str>) -> Result<Self, ConfigError> {
-    Self::validated(env::env_value(Self::ENV_PREFIX, env_prefix)?, None)
+    resolved(env::env_value(Self::ENV_PREFIX, env_prefix)?, None, Vars::process())
   }
 }
 
@@ -308,5 +370,52 @@ mod tests {
     let err = config.to_file(file.path()).unwrap_err();
     assert!(matches!(err, ConfigError::UnsupportedExtension { ref path } if path == file.path()), "{err:?}");
     assert!(!file.exists());
+  }
+
+  fn vars(name: &str) -> Option<String> {
+    (name == "NAME").then(|| "resolved".to_string())
+  }
+
+  #[test]
+  fn load_resolves_references_while_the_file_keeps_them_for_saving() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.child("doup-config-test.yaml");
+    file.write_str("name: ${env:NAME}\n").unwrap();
+
+    let loaded = load_with_env::<TestConfig>(Some(dir.path()), Value::Null, Vars::new(&vars)).unwrap();
+    assert_eq!(loaded.merged.name, "resolved");
+    let literal = loaded.file.unwrap();
+    assert_eq!(literal.name, "${env:NAME}");
+    literal.save().unwrap();
+    assert_eq!(TestConfig::from_file(file.path()).unwrap().name, "${env:NAME}");
+  }
+
+  #[test]
+  fn env_overrides_may_hold_references() {
+    let dir = TempDir::new().unwrap();
+    let env = serde_json::json!({ "name": "x-${env:NAME}" });
+    let loaded = load_with_env::<TestConfig>(Some(dir.path()), env, Vars::new(&vars)).unwrap();
+    assert_eq!(loaded.merged.name, "x-resolved");
+  }
+
+  #[test]
+  fn unset_references_fail_to_load_but_not_to_read_the_file() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.child("doup-config-test.json");
+    file.write_str(r#"{ "name": "${env:UNSET}" }"#).unwrap();
+    assert!(TestConfig::from_file(file.path()).is_ok());
+
+    let err = load_with_env::<TestConfig>(Some(dir.path()), Value::Null, Vars::new(&vars)).unwrap_err();
+    assert!(matches!(err, ConfigError::UnsetEnvVar { ref name, ref pointer } if name == "UNSET" && pointer == "/name"));
+  }
+
+  #[test]
+  fn malformed_references_fail_to_read_the_file() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.child("doup-config-test.json");
+    file.write_str(r#"{ "name": "${env:NAME" }"#).unwrap();
+    let err = TestConfig::from_file(file.path()).unwrap_err();
+    let ConfigError::File { source, .. } = &err else { panic!("{err:?}") };
+    assert!(matches!(**source, ConfigError::InvalidInterpolation { .. }), "{err:?}");
   }
 }

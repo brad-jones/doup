@@ -11,8 +11,8 @@ static CONFIG: OnceLock<Config> = OnceLock::new();
 pub const DEFAULT_IMAGE: &str = "docker.io/library/rust:slim";
 
 /// The plugin's config, as given by the `with` of the repo config.
+/// Unknown keys are ignored, as the repo config's top-level `with` is shared with every other plugin.
 #[derive(Deserialize, Validate)]
-#[serde(deny_unknown_fields)]
 pub struct Config {
   /// Authenticates requests to the GitHub API, which are otherwise limited to 60 an hour.
   #[garde(inner(pattern(r"^[!-~]+$")))]
@@ -49,7 +49,6 @@ pub fn image() -> &'static str {
 #[cfg(test)]
 mod tests {
   use super::Config;
-  use crate::error::CargoError;
 
   #[test]
   fn an_empty_config_is_valid() {
@@ -68,10 +67,9 @@ mod tests {
   }
 
   #[test]
-  fn unknown_keys_are_rejected() {
-    let err = Config::parse(r#"{"githubTokn":"abc"}"#).err().unwrap();
-    let CargoError::ParseConfig(source) = err else { panic!("unexpected error: {err}") };
-    assert!(source.to_string().contains("githubTokn"), "{source}");
+  fn unknown_keys_are_ignored() {
+    let config = Config::parse(r#"{"github_token":"abc","repository":"acme/foo"}"#).unwrap();
+    assert_eq!(config.github_token.as_deref(), Some("abc"));
   }
 
   #[test]

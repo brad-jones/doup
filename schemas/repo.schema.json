@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/brad-jones/doup/refs/heads/master/schemas/repo.schema.json",
   "title": "DoupRepoConfigFile",
-  "description": "Configuration found at the root of a git repo that is to be updated by the doup dependency updater bot. (doup.{json,yaml})",
+  "description": "Configuration found at the root of a git repo that is to be updated by the doup dependency updater bot. (doup.{json,yaml}) Any string value, other than a plugin's `use` & `registry`, may reference env vars as `${env:NAME}` or `${env:NAME:-default}`, resolved when doup loads the config; `$${env:` gives a literal `${env:`.",
   "type": "object",
   "required": ["platform", "ecosystems"],
   "additionalProperties": false,
@@ -14,7 +14,7 @@
       "additionalProperties": false,
       "properties": {
         "use": {
-          "description": "Either a plugin package reference in wkg format (namespace:package@version) or a path to an explicit wasm module (eg: ./plugin.wasm). Package references are locked in doup.lock, see `doup lock`.",
+          "description": "Either a plugin package reference in wkg format (namespace:package@version) or a path to an explicit wasm module (eg: ./plugin.wasm). Package references are locked in doup.lock, see `doup lock`, so this must be written literally: env var references (`${env:...}`) are not allowed.",
           "type": "string",
           "anyOf": [
             { "pattern": "^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*:[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*(@.+)?$" },
@@ -22,12 +22,12 @@
           ]
         },
         "registry": {
-          "description": "Where a package reference is downloaded from, overriding the registry its namespace maps to. Either `host/prefix`, an OCI registry (eg: `ghcr.io/brad-jones` → `ghcr.io/brad-jones/<namespace>/<package>:<version>`), or a bare `host`, a wasm-pkg registry whose metadata is discovered. Only valid with package references.",
+          "description": "Where a package reference is downloaded from, overriding the registry its namespace maps to. Either `host/prefix`, an OCI registry (eg: `ghcr.io/brad-jones` → `ghcr.io/brad-jones/<namespace>/<package>:<version>`), or a bare `host`, a wasm-pkg registry whose metadata is discovered. Only valid with package references. Must be written literally, env var references (`${env:...}`) are not allowed.",
           "type": "string",
           "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$"
         },
         "with": {
-          "description": "An untyped property bag passed to the plugin, which is free to validate it as it wishes.",
+          "description": "An untyped property bag passed to the plugin, which is free to validate it as it wishes. Merged over the top-level `with`, its own keys win. String values may reference env vars, eg: `${env:GITHUB_TOKEN}`.",
           "type": "object"
         }
       },
@@ -39,6 +39,10 @@
     "$schema": {
       "description": "The JSON schema this file conforms to, for editor support.",
       "type": "string"
+    },
+    "with": {
+      "description": "An untyped property bag shared by every plugin: it is merged into the `with` of the platform & every ecosystem, whose own keys win (a shallow merge). Plugins ignore keys they don't know, so values needed by several plugins can be given once here. String values may reference env vars, eg: `github_token: ${env:GITHUB_TOKEN}`.",
+      "type": "object"
     },
     "platform": {
       "description": "The platform that doup will operate against, submitting pull requests with it's dependency updates. Think github, gitlab, bitbucket, etc. ONE MUST BE GIVEN.",

@@ -29,18 +29,21 @@ for (index, repo) in bot.repos.iter().enumerate() {
   // ...clone repo.origin into `dir`...
 
   // Find doup.{json,yaml,yml} in `dir` or a parent up to the repo root, then apply DOUP_REPO_* and DOUP_REPO_<index>_*
-  // env vars over it.
+  // env vars over it. Its `${env:...}` references may only name the vars the bot config's `repo_env` allows.
   let prefix = DoupRepoConfigFile::repo_env_prefix(index);
-  let config = DoupRepoConfigFile::load(Some(dir), Some(&prefix))?.merged;
+  let allow = |name: &str| bot.repo_env.allows(name);
+  let config = DoupRepoConfigFile::load_allowing(Some(dir), Some(&prefix), &allow)?.merged;
 }
 ```
 
-`load` returns a `Loaded<T>` with two copies of the config:
+`load` returns a `Loaded<T>` with two copies, or views, of the config:
 
-- `merged`: the file with env overrides applied. Use this to read config. It has no source path, so `save()` fails with
-  `ConfigError::NoSource`, and env overrides (which may hold secrets) never end up in the file.
-- `file`: exactly what is in the file, or `None` when no file was found. Use this to change and `save()` the config,
-  back to the path it was loaded from.
+- `merged`: the resolved view (`View::Resolved`). The file with env overrides applied,
+  [env var references](#env-var-references) resolved and config wide defaults applied (the repo config's top-level
+  `with`, the bot config's top-level `auth`). Use this to read config. It has no source path, so `save()` fails with
+  `ConfigError::NoSource`, and env overrides & resolved references (which may hold secrets) never end up in the file.
+- `file`: the literal view (`View::Literal`). Exactly what is in the file, `${env:...}` references and all, or `None`
+  when no file was found. Use this to change and `save()` the config, back to the path it was loaded from.
 
 With no file, `merged` is built from the env alone. Either way it is validated against the schema as a whole.
 
@@ -54,9 +57,9 @@ The rest of `ConfigFile` does each step on its own:
 | ----------------------------------- | -------------------------------------------------------------------------------------------- |
 | `locate_file(start_dir)`            | Walks up from `start_dir` (default: current dir) to the first of `DEFAULT_NAMES`, see below. |
 | `from_file(path)` / `to_file(path)` | Reads or writes JSON or YAML, chosen by the extension (`.json`, `.yaml`, `.yml`).            |
-| `from_json` / `from_yaml`           | Parses, validates and hydrates a string.                                                     |
+| `from_json` / `from_yaml`           | Parses, validates and hydrates a string, giving the literal view.                            |
 | `to_json` / `to_yaml`               | Serializes back to a string.                                                                 |
-| `from_env(env_prefix)`              | Builds a config from env vars alone.                                                         |
+| `from_env(env_prefix)`              | Builds a config from env vars alone, giving the resolved view.                               |
 | `save()`                            | `to_file` back to where `from_file` read it from.                                            |
 
 Every config round trips: `$schema` is kept if the file has one, and an SSH key given as a `key_path` is written back as
@@ -71,14 +74,19 @@ clone. The bot config searches all the way up.
 
 ### Validation
 
-Every way of building a config goes through `ConfigFile::validated`:
+Every way of building a config goes through the same steps:
 
-1. The raw JSON value is validated against the type's JSON schema, which is compiled into the crate at build time with
+1. For the resolved view only, `${env:...}` references are resolved, see [below](#env-var-references). The literal view
+   only checks they are well formed.
+2. The raw JSON value is validated against the type's JSON schema, which is compiled into the crate at build time with
    `#[jsonschema::validator]`, so `schemas/` is not needed at runtime.
-2. It is deserialized with serde.
-3. `hydrate(base_dir)` runs, for checks the schema can't express. `base_dir` is the config file's dir, if there is one,
-   for resolving relative paths. For the bot config this reads every `key_path` into `key` and checks each SSH key
-   parses as an OpenSSH private key and is not passphrase protected.
+3. It is deserialized with serde.
+4. `hydrate(base_dir, view)` runs, for checks the schema can't express. `base_dir` is the config file's dir, if there is
+   one, for resolving relative paths. For the bot config this reads every `key_path` into `key` and checks each SSH key
+   parses as an OpenSSH private key and is not passphrase protected. In the literal view a key or `key_path` that uses
+   `${env:...}` is skipped, as it is only known once resolved.
+5. For the resolved view only, `apply_defaults()` fills values in from config wide defaults: the repo config's top-level
+   `with` and the bot config's top-level `auth`.
 
 ## The bot config
 
@@ -89,8 +97,15 @@ concurrency: # optional, as is every limit in it
   repos: 4 # repos updated at once
   plugin_calls: 8 # plugin calls (version lookups, release notes, pull request changes) in flight at once, per repo
   apply_updates: 2 # dependency updates applied at once across every repo, these may run containers
+auth: # optional, used by every repo without an `auth` of its own
+  https: # for repos with an https:// or http:// origin
+    user: x-access-token
+    pass: ${env:GITHUB_TOKEN}
+  ssh: # for every other repo
+    key_path: /path/to/id_ed25519
+repo_env: [GITHUB_TOKEN] # env vars each repo's doup.yaml may reference; optional, defaults to none, or `allow_any`
 repos:
-  # No auth: uses the existing Git and SSH setup.
+  # No auth: uses the top-level `auth.https` if given, otherwise the existing Git and SSH setup.
   - origin: https://github.com/owner/repo.git
 
   # An https:// or http:// origin takes a username and password (eg: a token).
@@ -113,12 +128,19 @@ repos:
 
 - `repos` must have at least one repo.
 - `auth` must match the origin: `user` + `pass` for HTTP(S), and exactly one of `key` or `key_path` otherwise.
+- The top-level `auth` is shared: in the resolved view, every repo without an `auth` of its own gets a copy of
+  `auth.https` if its origin is `http(s)://`, otherwise of `auth.ssh` (when given). A repo's own `auth` always replaces
+  it whole, the two are never merged. `doup update --local` only uses it when the local repo's origin is one of `repos`.
+- `repo_env` lists the env vars that the doup config of each repo may [reference](#env-var-references), as anyone who
+  can commit to a repo can write its config, while the bot's env may hold every repo's secrets. It defaults to none.
+  `allow_any` allows every var, accepting that risk. Set it from the env with eg: `DOUP_BOT_REPO_ENV__0=GITHUB_TOKEN` or
+  `DOUP_BOT_REPO_ENV=allow_any`. `doup update --local` ignores it, as the config is the user's own checkout.
 - SSH keys must be OpenSSH private keys (`-----BEGIN OPENSSH PRIVATE KEY-----`) without a passphrase.
 - A relative `key_path` (from the file or the env) is looked for next to the config file first, then in the current dir.
   With no config file, or from `from_json`/`from_yaml`/`from_env`, only the current dir is used. A key found in neither
   fails with `ConfigError::SshKeyNotFound`, listing where it looked.
-- After loading, the `key` of a `DoupBotRepoAuth::Ssh` is always `Some`, with `key_path` also set, exactly as written,
-  if that is where it came from.
+- After loading, the `key` of a `DoupBotRepoAuth::Ssh(SshAuth)` is always `Some`, with `key_path` also set, exactly as
+  written, if that is where it came from.
 - Every `concurrency` limit must be 1 or more. As env values are strings, a string of digits is also accepted, eg:
   `DOUP_BOT_CONCURRENCY__REPOS=1`.
 
@@ -126,6 +148,8 @@ repos:
 
 ```yaml
 $schema: https://raw.githubusercontent.com/brad-jones/doup/refs/heads/master/schemas/repo.schema.json
+with: # optional, shared by every plugin
+  github_token: ${env:GITHUB_TOKEN}
 platform:
   use: doup:platform-plugin-github@0.1.0
   with:
@@ -149,6 +173,9 @@ Exactly one `platform` and at least one ecosystem must be given. Each plugin is 
   wasm-pkg registry whose metadata is discovered. Without it, the `doup` namespace maps to `ghcr.io/brad-jones` & any
   other namespace to the user's wkg config.
 - `with` is an optional, untyped object handed to the plugin as JSON. The plugin validates it itself.
+- The top-level `with` is shared by every plugin: in the resolved view it is merged into the `with` of the platform &
+  every ecosystem. The merge is shallow, a plugin's own key replaces the shared one whole, even when both are objects.
+  Plugins ignore keys they don't know, so a value needed by several plugins (eg: `github_token`) can be given once.
 - `DoupRepoPlugin::name()` is a short, version independent name: the module's file stem (`./a/npm.wasm` → `npm`) or the
   package without its version (`doup:cargo@^1` → `doup:cargo`). It identifies the plugin's update branches, so switching
   a plugin from a path to a package (or back) makes doup treat it as a different plugin.
@@ -188,10 +215,12 @@ config, upper-cased, with `__` between its segments and array indexes as numbers
 
 ```sh
 DOUP_BOT_GIT_BACKEND=grit                                    # git_backend
+DOUP_BOT_AUTH__HTTPS__PASS=ghp_...                           # auth.https.pass, shared by every https repo
 DOUP_BOT_REPOS__0__ORIGIN=https://github.com/owner/repo.git  # repos[0].origin
 DOUP_BOT_REPOS__0__AUTH__PASS=ghp_...                        # repos[0].auth.pass
 DOUP_BOT_REPOS__0__AUTH__KEY_PATH=./id_ed25519               # repos[0].auth.key_path
 DOUP_REPO_PLATFORM__USE=doup:github@^1                       # platform.use
+DOUP_REPO_WITH__GITHUB_TOKEN=ghp_...                         # with.github_token, shared by every plugin
 DOUP_REPO_ECOSYSTEMS__0__WITH__GITHUB_TOKEN=ghp_...          # ecosystems[0].with.github_token
 ```
 
@@ -202,8 +231,8 @@ DOUP_REPO_ECOSYSTEMS__0__WITH__GITHUB_TOKEN=ghp_...          # ecosystems[0].wit
   `DOUP_BOT_X___Y` or `DOUP_BOT_X__`. The error names the var but never includes its value.
 - Values are always strings and keys are always lowercased, so keys with capitals can't be set from the env. Numeric
   settings (eg: `concurrency.repos`) accept a string of digits for this reason.
-- The schemas reject keys they don't know (other than in plugin `with` config), so a typo, or any other var that shares
-  the prefix (eg: `DOUP_BOT_LOG`), fails validation rather than being ignored.
+- The schemas reject keys they don't know (other than in `with` config), so a typo, or any other var that shares the
+  prefix (eg: `DOUP_BOT_LOG`), fails validation rather than being ignored.
 
 ### Per-repo overrides
 
@@ -219,17 +248,51 @@ DOUP_REPO_0_PLATFORM__USE=doup:github@^1   # just repos[0], wins over the above
 Like the prefix, the scope is followed by a single `_`. Vars that look like a scope (`DOUP_REPO_<n>_...`) are only ever
 read as one, never as part of the `DOUP_REPO` layer, as no top-level key is a number.
 
+## Env var references
+
+String values may reference env vars, so a secret can come from the env without its own `DOUP_*` var:
+
+```yaml
+with:
+  github_token: ${env:GITHUB_TOKEN} # GITHUB_TOKEN must be set
+  api_url: ${env:GITHUB_API_URL:-https://api.github.com} # the default is used when unset or empty
+  note: costs $${env:CASH} # a literal `${env:CASH}`
+```
+
+- `${env:NAME}` is replaced by the value of `NAME`, which must match `[A-Za-z_][A-Za-z0-9_]*`. An unset var fails with
+  `ConfigError::UnsetEnvVar`, naming the var & the JSON pointer of the value, eg: `/with/github_token`.
+- `${env:NAME:-default}` falls back to `default` when `NAME` is unset or empty, as in a POSIX shell. The default is
+  taken literally & ends at the first `}`.
+- `$${env:` gives a literal `${env:`. Anything else starting with `${` (eg: `${{ secrets.X }}`, `${FOO}`) is left as it
+  is, while a malformed `${env:...}` fails with `ConfigError::InvalidInterpolation`, which never includes the value.
+- References may appear anywhere in a string, any number of times, and in values set by env vars too, eg:
+  `DOUP_BOT_AUTH__HTTPS__PASS='${env:GITHUB_TOKEN}'`. They are resolved in one pass, so a var's value is never itself
+  scanned for references. Only values are resolved, never keys.
+- They are only resolved in the resolved view (`merged`, `from_env`). The literal view (`file`, `from_file`,
+  `from_json`, `from_yaml`) keeps them as written, so saving a config never writes a secret into it.
+- A repo's config in bot mode may only reference the vars its bot config's `repo_env` allows, see
+  `ConfigFile::load_allowing`. A var that is not allowed is never read: a reference to it uses its default if it has
+  one, otherwise it fails with `ConfigError::EnvVarNotAllowed`. The bot config, & a repo config in local mode, may
+  reference any var.
+- Because the literal view must still match the schema, references only work where the schema allows them: any free form
+  string (every `with` value, `user`, `pass`, `key_path`, the path of an `origin`) & an SSH `key`. A plugin's `use` &
+  `registry` (pinned by `doup lock`), `git_backend`, `concurrency` & the scheme of an `origin` (which picks the kind of
+  auth) must be written literally; use their `DOUP_*` env vars to set them from the env instead.
+
 ## Errors
 
 Everything fails with a `ConfigError`. Its message only describes its own step, eg: `invalid config file 'doup.yaml'`,
 with the cause (a parse error, the schema violation, ...) available via `std::error::Error::source`. Render it with
-`{:#}` (anyhow) or walk the chain to see it all.
+`{:#}` (anyhow) or walk the chain to see it all. A `SchemaViolation` names where the violation is, as a JSON pointer,
+but never the offending value, which may be a secret.
 
 ## Adding a field
 
 1. Add it to the schema in [`schemas/`](../../schemas/), which is the source of truth for editors and for validation.
 2. Add the matching field to the Rust type, keeping its shape the same as the schema's.
-3. If it needs checks the schema can't express, or to load something it refers to, do that in `hydrate()`.
+3. If it needs checks the schema can't express, or to load something it refers to, do that in `hydrate()`, leaving
+   values that use `${env:...}` alone in the literal view. If it is a default for other values, apply it in
+   `apply_defaults()`.
 4. Add tests, including that it round trips.
 
 ## Testing

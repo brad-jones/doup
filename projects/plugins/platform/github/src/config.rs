@@ -10,8 +10,8 @@ static CONFIG: OnceLock<Config> = OnceLock::new();
 const DEFAULT_API_URL: &str = "https://api.github.com";
 
 /// The plugin's config, as given by the `with` of the repo config.
+/// Unknown keys are ignored, as the repo config's top-level `with` is shared with every other plugin.
 #[derive(Deserialize, Validate)]
-#[serde(deny_unknown_fields)]
 pub struct Config {
   /// The repository that pull requests are managed in, eg: `brad-jones/doup`.
   #[garde(pattern(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))]
@@ -75,7 +75,6 @@ pub fn get() -> Result<&'static Config, GithubError> {
 #[cfg(test)]
 mod tests {
   use super::Config;
-  use crate::error::GithubError;
 
   const VALID: &str = r#"{"repository":"acme/foo","github_token":"abc"}"#;
 
@@ -95,10 +94,9 @@ mod tests {
   }
 
   #[test]
-  fn unknown_keys_are_rejected() {
-    let err = Config::parse(r#"{"repository":"acme/foo","github_token":"abc","foo":"bar"}"#).err().unwrap();
-    let GithubError::ParseConfig(source) = err else { panic!("unexpected error: {err}") };
-    assert!(source.to_string().contains("foo"), "{source}");
+  fn unknown_keys_are_ignored() {
+    let config = Config::parse(r#"{"repository":"acme/foo","github_token":"abc","image":"rust:slim"}"#).unwrap();
+    assert_eq!(config.owner_and_name(), ("acme", "foo"));
   }
 
   #[test]

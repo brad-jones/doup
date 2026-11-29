@@ -4,7 +4,7 @@ use crate::error::RepoError;
 use crate::plugins::{PluginLoader, WasmPlugins};
 use crate::repo::RepoJob;
 use crate::report::{RepoReport, UpdateReport};
-use doup_config::bot::{Concurrency, DoupBotConfigFile, DoupBotRepo, GitBackendKind};
+use doup_config::bot::{Concurrency, DoupBotConfigFile, DoupBotRepo, GitBackendKind, RepoEnv};
 use doup_config::repo::DoupRepoConfigFile;
 use doup_git::{Git, GitCli, GitError, Grit, redact_url};
 use std::collections::HashMap;
@@ -36,6 +36,8 @@ pub struct Updater<L = WasmPlugins> {
   git: Git,
   targets: Vec<Target>,
   concurrency: Concurrency,
+  /// Which env vars each repo's doup config may reference, see [`Self::repo_env`].
+  repo_env: Arc<RepoEnv>,
   dry_run: bool,
   plugins: L,
 }
@@ -65,16 +67,23 @@ impl Updater<WasmPlugins> {
         config_dir: None,
       })
       .collect();
-    Self { git, targets, concurrency: Concurrency::default(), dry_run: false, plugins: WasmPlugins::default() }
+    Self {
+      git,
+      targets,
+      concurrency: Concurrency::default(),
+      repo_env: Arc::default(),
+      dry_run: false,
+      plugins: WasmPlugins::default(),
+    }
   }
 
-  /// Updates the repos in `config`, with its git backend & concurrency.
+  /// Updates the repos in `config`, with its git backend, concurrency & repo env.
   pub fn from_config(config: &DoupBotConfigFile) -> Self {
     let git = match config.git_backend {
       GitBackendKind::GitCli => Git::new(GitCli),
       GitBackendKind::Grit => Git::new(Grit),
     };
-    Self::new(git, config.repos.clone()).concurrency(config.concurrency)
+    Self::new(git, config.repos.clone()).concurrency(config.concurrency).repo_env(config.repo_env.clone())
   }
 }
 
@@ -91,10 +100,17 @@ impl<L: PluginLoader> Updater<L> {
     self
   }
 
+  /// Which env vars each repo's doup config may reference with `${env:...}`. None by default, as a repo's config is
+  /// written by anyone who can commit to it, while the bot's env may hold every repo's secrets.
+  pub fn repo_env(mut self, repo_env: RepoEnv) -> Self {
+    self.repo_env = Arc::new(repo_env);
+    self
+  }
+
   /// Loads plugins with `plugins` rather than as WASM modules.
   pub fn plugins<M: PluginLoader>(self, plugins: M) -> Updater<M> {
-    let Self { git, targets, concurrency, dry_run, .. } = self;
-    Updater { git, targets, concurrency, dry_run, plugins }
+    let Self { git, targets, concurrency, repo_env, dry_run, .. } = self;
+    Updater { git, targets, concurrency, repo_env, dry_run, plugins }
   }
 
   /// Updates only the repo checked out at, or above, `dir` instead: "local mode".
@@ -107,6 +123,8 @@ impl<L: PluginLoader> Updater<L> {
   /// When one of the repos given so far has the same origin, its auth & env scope (eg: `DOUP_REPO_0_*`) are used.
   /// Otherwise the clone relies on the user's own git setup (eg: a credential helper or ssh-agent) & only the
   /// `DOUP_REPO_*` env vars apply.
+  ///
+  /// The repo's config is the user's own checkout, so it may reference any env var, whatever [`Self::repo_env`] says.
   ///
   /// # Errors
   ///
@@ -121,6 +139,7 @@ impl<L: PluginLoader> Updater<L> {
       env_scope,
       config_dir: Some(local.root().to_path_buf()),
     }];
+    self.repo_env = Arc::new(RepoEnv::AllowAny);
     Ok(self)
   }
 
@@ -129,7 +148,7 @@ impl<L: PluginLoader> Updater<L> {
   /// Never fails as a whole: every error is confined to the repo, dependency or action it hit & recorded
   /// in the report, so one bad repo never stops the others. Must be called within a tokio runtime.
   pub async fn run(self) -> UpdateReport {
-    let Self { git, targets, concurrency, dry_run, plugins } = self;
+    let Self { git, targets, concurrency, repo_env, dry_run, plugins } = self;
     info!(repos = targets.len(), dry_run, "updating repos");
 
     let plugins = Arc::new(plugins);
@@ -145,6 +164,7 @@ impl<L: PluginLoader> Updater<L> {
         repo,
         env_scope,
         config_dir,
+        repo_env: repo_env.clone(),
         origin: origin.clone(),
         git: git.clone(),
         plugins: plugins.clone(),

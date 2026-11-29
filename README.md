@@ -32,11 +32,19 @@ uses your own credentials (credential helpers, ssh-agent, ...), so no bot config
 
 ```sh
 # See what doup would do.
-DOUP_REPO_PLATFORM__WITH__GITHUB_TOKEN=$(gh auth token) doup update --local --dry-run
+GITHUB_TOKEN=$(gh auth token) doup update --local --dry-run
 
 # Do it: push branches & open, update or close pull requests.
-DOUP_REPO_PLATFORM__WITH__GITHUB_TOKEN=$(gh auth token) doup update --local
+GITHUB_TOKEN=$(gh auth token) doup update --local
+```
+
+This assumes the repo's `doup.yaml` shares the token with every plugin through its top-level `with`, which may reference
+env vars:
+
+```yaml
+with:
+  github_token: ${env:GITHUB_TOKEN}
 ```
 
 The token needs permission to manage pull requests (& the doup branches) of the repo. If the repo is also listed in a
-`doupbot.yaml`, that entry's `auth` is used for git instead.
+`doupbot.yaml`, that entry's `auth` (or the bot config's top-level `auth`) is used for git instead.

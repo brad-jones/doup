@@ -1,8 +1,10 @@
 use super::ConfigError;
-use super::file::{ConfigFile, Loaded, load_with_env};
+use super::file::{ConfigFile, Loaded, View, load_with_env, resolved};
+use super::interpolate::{self, Vars};
 use jsonschema::ValidationError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::Error as _};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs::read_to_string;
 use std::io::ErrorKind;
 use std::num::NonZeroUsize;
@@ -20,6 +22,11 @@ pub struct DoupBotConfigFile {
   #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
   schema_uri: Option<String>,
 
+  /// The auth shared by every repo that has none of its own, see [`DoupBotAuth`]. In the resolved view
+  /// (see [`View::Resolved`]) it has already been copied into those repos' `auth`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub auth: Option<DoupBotAuth>,
+
   /// The git implementation used to clone every repo. Applies globally.
   #[serde(default, skip_serializing_if = "is_default")]
   pub git_backend: GitBackendKind,
@@ -27,6 +34,10 @@ pub struct DoupBotConfigFile {
   /// Limits how much work doup does at once.
   #[serde(default, skip_serializing_if = "is_default")]
   pub concurrency: Concurrency,
+
+  /// Which env vars the doup config of each repo may reference with `${env:...}`, see [`RepoEnv`].
+  #[serde(default, skip_serializing_if = "is_default")]
+  pub repo_env: RepoEnv,
 
   /// The git repositories that the bot will update.
   #[serde(default)]
@@ -53,22 +64,23 @@ impl ConfigFile for DoupBotConfigFile {
   }
 
   /// Reads any `key_path` into `key` and checks every SSH key is a usable OpenSSH key.
-  fn hydrate(&mut self, base_dir: Option<&Path>) -> Result<(), ConfigError> {
-    for repo in &mut self.repos {
-      let Some(DoupBotRepoAuth::Ssh { key, key_path }) = &mut repo.auth else {
-        continue;
-      };
-      let resolved = match key_path {
-        Some(key_path) => {
-          let (resolved, text) = read_key(key_path, base_dir)?;
-          *key = Some(text);
-          Some(resolved)
-        }
-        None => None,
-      };
-      validate_openssh_key(key.as_deref().unwrap_or_default(), resolved.as_deref())?;
+  fn hydrate(&mut self, base_dir: Option<&Path>, view: View) -> Result<(), ConfigError> {
+    let shared = self.auth.as_mut().and_then(|auth| auth.ssh.as_mut());
+    let repos = self.repos.iter_mut().filter_map(|repo| match &mut repo.auth {
+      Some(DoupBotRepoAuth::Ssh(ssh)) => Some(ssh),
+      _ => None,
+    });
+    shared.into_iter().chain(repos).try_for_each(|ssh| ssh.hydrate(base_dir, view))
+  }
+
+  /// Gives every repo without an `auth` of its own the shared auth for its kind of origin, if there is one.
+  fn apply_defaults(&mut self) {
+    let Some(shared) = &self.auth else {
+      return;
+    };
+    for repo in self.repos.iter_mut().filter(|repo| repo.auth.is_none()) {
+      repo.auth = shared.for_origin(&repo.origin);
     }
-    Ok(())
   }
 }
 
@@ -77,19 +89,23 @@ impl DoupBotConfigFile {
   /// error. So the file is optional, while `DOUP_BOT_*` env vars (eg: the git backend) still apply. For running doup
   /// against a local repo, which needs no repos.
   pub fn load_or_default(start_dir: Option<&Path>, env_prefix: Option<&str>) -> Result<Loaded<Self>, ConfigError> {
-    load_or_default_with_env(start_dir, crate::env::env_value(Self::ENV_PREFIX, env_prefix)?)
+    load_or_default_with_env(start_dir, crate::env::env_value(Self::ENV_PREFIX, env_prefix)?, Vars::process())
   }
 }
 
 /// [`DoupBotConfigFile::load_or_default`] with the env supplied by the caller, see [`crate::file::load_with_env`].
-fn load_or_default_with_env(start_dir: Option<&Path>, env: Value) -> Result<Loaded<DoupBotConfigFile>, ConfigError> {
+fn load_or_default_with_env(
+  start_dir: Option<&Path>,
+  env: Value,
+  vars: Vars<'_>,
+) -> Result<Loaded<DoupBotConfigFile>, ConfigError> {
   if env.get("repos").is_some() || DoupBotConfigFile::locate_file(start_dir)?.is_some() {
-    return load_with_env(start_dir, env);
+    return load_with_env(start_dir, env, vars);
   }
   // The schema demands a repo, so one stands in while the env is validated & is then dropped.
   let mut merged = serde_json::json!({ "repos": [{ "origin": "https://localhost/placeholder.git" }] });
   crate::env::merge(&mut merged, env);
-  let mut merged = DoupBotConfigFile::validated(merged, None)?;
+  let mut merged: DoupBotConfigFile = resolved(merged, None, vars)?;
   merged.repos.clear();
   Ok(Loaded { file: None, merged })
 }
@@ -130,6 +146,69 @@ pub enum GitBackendKind {
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
   *value == T::default()
+}
+
+/// Which env vars the doup config of each repo may reference with `${env:...}`.
+///
+/// A repo's config is written by anyone who can commit to the repo, while the bot's env may hold secrets for every repo
+/// (eg: their `auth`). So by default a repo's config may reference no env vars at all, see
+/// [`ConfigFile::load_allowing`]. The bot config itself is trusted & may always reference any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RepoEnvRepr", into = "RepoEnvRepr")]
+pub enum RepoEnv {
+  /// Any env var, accepting that anyone who can commit to a repo can read every secret the bot has.
+  AllowAny,
+
+  /// Only these env vars. The default, with none.
+  Allow(BTreeSet<String>),
+}
+
+impl Default for RepoEnv {
+  fn default() -> Self {
+    Self::Allow(BTreeSet::new())
+  }
+}
+
+impl RepoEnv {
+  /// Whether a repo's config may reference the env var `name`.
+  pub fn allows(&self, name: &str) -> bool {
+    match self {
+      Self::AllowAny => true,
+      Self::Allow(names) => names.contains(name),
+    }
+  }
+}
+
+/// How [`RepoEnv`] is written: `allow_any` or a list of names.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum RepoEnvRepr {
+  Keyword(RepoEnvKeyword),
+  Allow(BTreeSet<String>),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RepoEnvKeyword {
+  AllowAny,
+}
+
+impl From<RepoEnvRepr> for RepoEnv {
+  fn from(repr: RepoEnvRepr) -> Self {
+    match repr {
+      RepoEnvRepr::Keyword(RepoEnvKeyword::AllowAny) => Self::AllowAny,
+      RepoEnvRepr::Allow(names) => Self::Allow(names),
+    }
+  }
+}
+
+impl From<RepoEnv> for RepoEnvRepr {
+  fn from(repo_env: RepoEnv) -> Self {
+    match repo_env {
+      RepoEnv::AllowAny => Self::Keyword(RepoEnvKeyword::AllowAny),
+      RepoEnv::Allow(names) => Self::Allow(names),
+    }
+  }
 }
 
 /// Limits how much work doup does at once, see the schema for what each limit covers.
@@ -181,56 +260,109 @@ pub struct DoupBotRepo {
   pub origin: String,
 
   /// The authentication strategy to use against the origin.
+  /// When `None`, the config's shared [`DoupBotAuth`] for the origin's kind is used, if there is one.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub auth: Option<DoupBotRepoAuth>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// Auth shared by every repo that has no `auth` of its own: a repo with an `http(s)://` origin uses
+/// [`Self::https`] & any other repo [`Self::ssh`]. A repo's own `auth` always replaces it whole.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DoupBotAuth {
+  /// Used by every repo with an `http://` or `https://` origin & no auth of its own.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub https: Option<HttpsAuth>,
+
+  /// Used by every repo with an SSH origin & no auth of its own.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub ssh: Option<SshAuth>,
+}
+
+impl DoupBotAuth {
+  /// The auth that a repo at `origin`, with none of its own, uses.
+  pub fn for_origin(&self, origin: &str) -> Option<DoupBotRepoAuth> {
+    if origin.starts_with("https://") || origin.starts_with("http://") {
+      self.https.clone().map(DoupBotRepoAuth::Https)
+    } else {
+      self.ssh.clone().map(DoupBotRepoAuth::Ssh)
+    }
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum DoupBotRepoAuth {
-  Https {
-    /// The username to use with a HTTPS origin.
-    user: String,
+  Https(HttpsAuth),
+  Ssh(SshAuth),
+}
 
-    /// The password to use with a HTTPS origin.
-    pass: String,
-  },
-  Ssh {
-    /// The private key to use with with an SSH origin. Must not be protected by a passphrase.
-    /// Always `Some` once loaded, even when it was given as a `key_path`.
-    ///
-    /// In OpenSSH format. eg:
-    ///
-    /// ```txt
-    /// -----BEGIN OPENSSH PRIVATE KEY-----
-    /// ...
-    /// -----END OPENSSH PRIVATE KEY-----
-    /// ```
-    #[serde(default)]
-    key: Option<String>,
+/// Basic credentials for an HTTPS origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpsAuth {
+  /// The username to use with a HTTPS origin.
+  pub user: String,
 
-    /// Set when the key was given as a file path, so that it round trips as a path.
-    #[serde(default)]
-    key_path: Option<PathBuf>,
-  },
+  /// The password to use with a HTTPS origin.
+  pub pass: String,
+}
+
+/// A private key for an SSH origin.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SshAuth {
+  /// The private key to use with with an SSH origin. Must not be protected by a passphrase.
+  /// Always `Some` once loaded, even when it was given as a `key_path`.
+  ///
+  /// In OpenSSH format. eg:
+  ///
+  /// ```txt
+  /// -----BEGIN OPENSSH PRIVATE KEY-----
+  /// ...
+  /// -----END OPENSSH PRIVATE KEY-----
+  /// ```
+  #[serde(default)]
+  pub key: Option<String>,
+
+  /// Set when the key was given as a file path, so that it round trips as a path.
+  #[serde(default)]
+  pub key_path: Option<PathBuf>,
+}
+
+impl SshAuth {
+  /// Reads any `key_path` into `key` and checks the key is a usable OpenSSH key.
+  ///
+  /// In the literal view, a key or path that uses `${env:...}` is left alone, as it is not resolved yet.
+  fn hydrate(&mut self, base_dir: Option<&Path>, view: View) -> Result<(), ConfigError> {
+    let uses_refs = self.key.as_deref().is_some_and(interpolate::has_refs)
+      || self.key_path.as_deref().is_some_and(|path| interpolate::has_refs(&path.to_string_lossy()));
+    if view == View::Literal && uses_refs {
+      return Ok(());
+    }
+    let resolved = match &self.key_path {
+      Some(key_path) => {
+        let (resolved, text) = read_key(key_path, base_dir)?;
+        self.key = Some(text);
+        Some(resolved)
+      }
+      None => None,
+    };
+    validate_openssh_key(self.key.as_deref().unwrap_or_default(), resolved.as_deref())
+  }
 }
 
 /// The schema allows `key` or `key_path` but never both, so only one is written back out.
-impl Serialize for DoupBotRepoAuth {
+impl Serialize for SshAuth {
   fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
     #[serde(untagged)]
     enum Out<'a> {
-      Https { user: &'a str, pass: &'a str },
       Key { key: &'a str },
       KeyPath { key_path: &'a Path },
     }
 
     match self {
-      Self::Https { user, pass } => Out::Https { user, pass }.serialize(serializer),
-      Self::Ssh { key_path: Some(key_path), .. } => Out::KeyPath { key_path }.serialize(serializer),
-      Self::Ssh { key: Some(key), key_path: None } => Out::Key { key }.serialize(serializer),
-      Self::Ssh { .. } => Err(S::Error::custom("ssh auth needs a key or a key_path")),
+      Self { key_path: Some(key_path), .. } => Out::KeyPath { key_path }.serialize(serializer),
+      Self { key: Some(key), key_path: None } => Out::Key { key }.serialize(serializer),
+      Self { .. } => Err(S::Error::custom("ssh auth needs a key or a key_path")),
     }
   }
 }
@@ -293,7 +425,10 @@ y5yYJ2PSeOZakF6g==
   fn https_auth_round_trips() {
     let json = config_json(json!({ "origin": "https://github.com/a/b.git", "auth": { "user": "u", "pass": "p" } }));
     let config = DoupBotConfigFile::from_json(&json).unwrap();
-    assert_eq!(only_repo(config.clone()).auth, Some(DoupBotRepoAuth::Https { user: "u".into(), pass: "p".into() }));
+    assert_eq!(
+      only_repo(config.clone()).auth,
+      Some(DoupBotRepoAuth::Https(HttpsAuth { user: "u".into(), pass: "p".into() }))
+    );
     assert_eq!(DoupBotConfigFile::from_yaml(&config.to_yaml().unwrap()).unwrap(), config);
   }
 
@@ -301,7 +436,10 @@ y5yYJ2PSeOZakF6g==
   fn inline_ssh_key_round_trips() {
     let json = config_json(json!({ "origin": "git@github.com:a/b.git", "auth": { "key": KEY } }));
     let config = DoupBotConfigFile::from_json(&json).unwrap();
-    assert_eq!(only_repo(config.clone()).auth, Some(DoupBotRepoAuth::Ssh { key: Some(KEY.into()), key_path: None }));
+    assert_eq!(
+      only_repo(config.clone()).auth,
+      Some(DoupBotRepoAuth::Ssh(SshAuth { key: Some(KEY.into()), key_path: None }))
+    );
     assert_eq!(DoupBotConfigFile::from_json(&config.to_json().unwrap()).unwrap(), config);
   }
 
@@ -316,7 +454,7 @@ y5yYJ2PSeOZakF6g==
     let config = DoupBotConfigFile::from_json(&json).unwrap();
     assert_eq!(
       only_repo(config.clone()).auth,
-      Some(DoupBotRepoAuth::Ssh { key: Some(KEY.into()), key_path: Some(file.path().to_path_buf()) })
+      Some(DoupBotRepoAuth::Ssh(SshAuth { key: Some(KEY.into()), key_path: Some(file.path().to_path_buf()) }))
     );
 
     let out: serde_json::Value = serde_json::from_str(&config.to_json().unwrap()).unwrap();
@@ -357,8 +495,8 @@ y5yYJ2PSeOZakF6g==
     dir.child("Cargo.toml").write_str(KEY).unwrap();
     write_key_path_config(&dir, "Cargo.toml");
 
-    let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), json!({})).unwrap();
-    let expected = Some(DoupBotRepoAuth::Ssh { key: Some(KEY.into()), key_path: Some("Cargo.toml".into()) });
+    let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), json!({}), Vars::new(&no_vars)).unwrap();
+    let expected = Some(DoupBotRepoAuth::Ssh(SshAuth { key: Some(KEY.into()), key_path: Some("Cargo.toml".into()) }));
     assert_eq!(loaded.merged.repos[0].auth, expected);
     assert_eq!(loaded.file.unwrap().repos[0].auth, expected);
   }
@@ -412,7 +550,7 @@ repos:
     let config = DoupBotConfigFile::from_yaml(&yaml).unwrap();
     assert_eq!(config.repos.len(), 3);
     assert_eq!(config.repos[0].auth, None);
-    assert_eq!(config.repos[2].auth, Some(DoupBotRepoAuth::Ssh { key: Some(KEY.into()), key_path: None }));
+    assert_eq!(config.repos[2].auth, Some(DoupBotRepoAuth::Ssh(SshAuth { key: Some(KEY.into()), key_path: None })));
     assert_eq!(DoupBotConfigFile::from_yaml(&config.to_yaml().unwrap()).unwrap(), config);
   }
 
@@ -512,6 +650,7 @@ repos:
     };
 
     assert!(valid(KEY));
+    assert!(valid("${env:SSH_KEY}"));
     assert!(!valid("/home/me/.ssh/id_ed25519"));
     assert!(!valid("not a key"));
     assert!(!valid("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"));
@@ -521,11 +660,165 @@ repos:
     vars_to_value(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())), DoupBotConfigFile::ENV_PREFIX).unwrap()
   }
 
+  fn no_vars(_: &str) -> Option<String> {
+    None
+  }
+
+  fn https(user: &str, pass: &str) -> Option<DoupBotRepoAuth> {
+    Some(DoupBotRepoAuth::Https(HttpsAuth { user: user.into(), pass: pass.into() }))
+  }
+
+  #[test]
+  fn shared_auth_is_used_by_repos_without_their_own_once_resolved() {
+    let dir = TempDir::new().unwrap();
+    let key_file = dir.child("id_ed25519");
+    key_file.write_str(KEY).unwrap();
+    let config = json!({
+      "auth": {
+        "https": { "user": "x-access-token", "pass": "${env:TOKEN}" },
+        "ssh": { "key_path": key_file.path() },
+      },
+      "repos": [
+        { "origin": "https://github.com/a/b.git" },
+        { "origin": "https://github.com/c/d.git", "auth": { "user": "own", "pass": "p" } },
+        { "origin": "git@github.com:e/f.git" },
+      ],
+    });
+    dir.child("doupbot.json").write_str(&config.to_string()).unwrap();
+    let vars = |name: &str| (name == "TOKEN").then(|| "abc".to_string());
+    let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), json!({}), Vars::new(&vars)).unwrap();
+
+    let ssh = SshAuth { key: Some(KEY.into()), key_path: Some(key_file.path().to_path_buf()) };
+    let repos = &loaded.merged.repos;
+    assert_eq!(repos[0].auth, https("x-access-token", "abc"));
+    assert_eq!(repos[1].auth, https("own", "p"));
+    assert_eq!(repos[2].auth, Some(DoupBotRepoAuth::Ssh(ssh)));
+
+    // The literal view is left exactly as written, so it can be saved.
+    let file = loaded.file.unwrap();
+    assert_eq!(file.repos[0].auth, None);
+    assert_eq!(file.auth.as_ref().unwrap().https.as_ref().unwrap().pass, "${env:TOKEN}");
+    let saved: Value = serde_json::from_str(&file.to_json().unwrap()).unwrap();
+    assert_eq!(saved, config);
+  }
+
+  #[test]
+  fn shared_auth_of_the_wrong_kind_is_not_used() {
+    let auth = DoupBotAuth { https: https_auth("u", "p"), ssh: None };
+    assert_eq!(auth.for_origin("http://example.com/a.git"), https("u", "p"));
+    assert_eq!(auth.for_origin("ssh://git@example.com/a.git"), None);
+    assert_eq!(auth.for_origin("git@example.com:a.git"), None);
+  }
+
+  fn https_auth(user: &str, pass: &str) -> Option<HttpsAuth> {
+    Some(HttpsAuth { user: user.into(), pass: pass.into() })
+  }
+
+  #[test]
+  fn env_can_supply_the_shared_auth() {
+    let vars = |name: &str| (name == "TOKEN").then(|| "abc".to_string());
+    let env = env(&[("DOUP_BOT_AUTH__HTTPS__USER", "x-access-token"), ("DOUP_BOT_AUTH__HTTPS__PASS", "${env:TOKEN}")]);
+    let dir = TempDir::new().unwrap();
+    dir.child("doupbot.json").write_str(&config_json(json!({ "origin": "https://github.com/a/b.git" }))).unwrap();
+    let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), env, Vars::new(&vars)).unwrap();
+    assert_eq!(loaded.merged.repos[0].auth, https("x-access-token", "abc"));
+  }
+
+  #[test]
+  fn ssh_keys_referencing_env_vars_are_only_checked_once_resolved() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.child("doupbot.json");
+    file
+      .write_str(&config_json(json!({ "origin": "git@github.com:a/b.git", "auth": { "key": "${env:SSH_KEY}" } })))
+      .unwrap();
+    assert!(DoupBotConfigFile::from_file(file.path()).is_ok());
+
+    let vars = |name: &str| (name == "SSH_KEY").then(|| KEY.to_string());
+    let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), json!({}), Vars::new(&vars)).unwrap();
+    assert_eq!(
+      loaded.merged.repos[0].auth,
+      Some(DoupBotRepoAuth::Ssh(SshAuth { key: Some(KEY.into()), key_path: None }))
+    );
+
+    let vars = |name: &str| (name == "SSH_KEY").then(|| ENCRYPTED_KEY.to_string());
+    let err = load_with_env::<DoupBotConfigFile>(Some(dir.path()), json!({}), Vars::new(&vars)).unwrap_err();
+    assert!(matches!(err, ConfigError::EncryptedSshKey { path: None }), "{err:?}");
+  }
+
+  #[test]
+  fn schema_errors_never_include_a_resolved_secret() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.child("doupbot.json");
+    file
+      .write_str(&config_json(json!({ "origin": "git@github.com:a/b.git", "auth": { "key": "${env:SSH_KEY}" } })))
+      .unwrap();
+    let vars = |name: &str| (name == "SSH_KEY").then(|| "-----BEGIN RSA PRIVATE KEY-----\nsecret".to_string());
+    let err = load_with_env::<DoupBotConfigFile>(Some(dir.path()), json!({}), Vars::new(&vars)).unwrap_err();
+
+    let ConfigError::Schema(violation) = &err else { panic!("{err:?}") };
+    assert_eq!(violation.pointer(), "/repos/0/auth");
+    for text in [format!("{err:?}"), violation.to_string()] {
+      assert!(!text.contains("secret"), "{text}");
+    }
+  }
+
+  #[test]
+  fn repo_env_allows_no_vars_by_default_and_round_trips() {
+    let repo = json!({ "origin": "https://github.com/a/b.git" });
+    let parse = |repo_env: Option<Value>| {
+      let mut config = json!({ "repos": [repo] });
+      if let Some(repo_env) = repo_env {
+        config["repo_env"] = repo_env;
+      }
+      let config = DoupBotConfigFile::from_json(&config.to_string()).unwrap();
+      assert_eq!(DoupBotConfigFile::from_yaml(&config.to_yaml().unwrap()).unwrap(), config);
+      config.repo_env
+    };
+
+    let default = parse(None);
+    assert_eq!(default, RepoEnv::default());
+    assert!(!default.allows("GITHUB_TOKEN"));
+    let some = parse(Some(json!(["GITHUB_TOKEN"])));
+    assert!(some.allows("GITHUB_TOKEN") && !some.allows("OTHER"));
+    let any = parse(Some(json!("allow_any")));
+    assert_eq!(any, RepoEnv::AllowAny);
+    assert!(any.allows("OTHER"));
+  }
+
+  #[test]
+  fn env_can_set_repo_env() {
+    let (_dir, loaded) = load_with(&[("DOUP_BOT_REPO_ENV", "allow_any")]);
+    assert_eq!(loaded.merged.repo_env, RepoEnv::AllowAny);
+    let (_dir, loaded) = load_with(&[("DOUP_BOT_REPO_ENV__0", "GITHUB_TOKEN")]);
+    assert!(loaded.merged.repo_env.allows("GITHUB_TOKEN"));
+  }
+
+  #[test]
+  fn schema_rejects_invalid_repo_env() {
+    let repos = json!([{ "origin": "https://github.com/a/b.git" }]);
+    for repo_env in [json!("allow_all"), json!(["NOT-A-NAME"]), json!(["${env:X}"]), json!(["A", "A"]), json!(true)] {
+      let config = json!({ "repo_env": repo_env, "repos": repos });
+      assert!(DoupBotConfigFileSchema::validate(&config).is_err(), "{repo_env}");
+    }
+  }
+
+  #[test]
+  fn schema_checks_the_kind_of_each_shared_auth() {
+    let repos = json!([{ "origin": "https://github.com/a/b.git" }]);
+    let valid = |auth: Value| DoupBotConfigFileSchema::validate(&json!({ "auth": auth, "repos": repos })).is_ok();
+    assert!(valid(json!({})));
+    assert!(valid(json!({ "https": { "user": "u", "pass": "p" }, "ssh": { "key_path": "/k" } })));
+    assert!(valid(json!({ "ssh": { "key": "${env:SSH_KEY}" } })));
+    assert!(!valid(json!({ "https": { "key_path": "/k" } })));
+    assert!(!valid(json!({ "ssh": { "user": "u", "pass": "p" } })));
+    assert!(!valid(json!({ "user": "u", "pass": "p" })));
+  }
+
   /// Writes a config file with one repo, then loads it with the given env vars applied.
   fn try_load_with(vars: &[(&str, &str)]) -> (TempDir, Result<Loaded<DoupBotConfigFile>, ConfigError>) {
     let dir = TempDir::new().unwrap();
     dir.child("doupbot.json").write_str(&config_json(json!({ "origin": "https://github.com/a/b.git" }))).unwrap();
-    let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), env(vars));
+    let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), env(vars), Vars::new(&no_vars));
     (dir, loaded)
   }
 
@@ -557,7 +850,10 @@ repos:
   #[test]
   fn env_can_supply_partial_overrides() {
     let (_dir, loaded) = load_with(&[("DOUP_BOT_REPOS__0__AUTH__USER", "u"), ("DOUP_BOT_REPOS__0__AUTH__PASS", "p")]);
-    assert_eq!(loaded.merged.repos[0].auth, Some(DoupBotRepoAuth::Https { user: "u".into(), pass: "p".into() }));
+    assert_eq!(
+      loaded.merged.repos[0].auth,
+      Some(DoupBotRepoAuth::Https(HttpsAuth { user: "u".into(), pass: "p".into() }))
+    );
     assert_eq!(loaded.file.unwrap().repos[0].auth, None);
   }
 
@@ -569,12 +865,15 @@ repos:
     dir.child("doupbot.json").write_str(&config_json(json!({ "origin": "git@github.com:a/b.git" }))).unwrap();
     let key_path = key_file.path().to_string_lossy();
 
-    let loaded =
-      load_with_env::<DoupBotConfigFile>(Some(dir.path()), env(&[("DOUP_BOT_REPOS__0__AUTH__KEY_PATH", &key_path)]))
-        .unwrap();
+    let loaded = load_with_env::<DoupBotConfigFile>(
+      Some(dir.path()),
+      env(&[("DOUP_BOT_REPOS__0__AUTH__KEY_PATH", &key_path)]),
+      Vars::new(&no_vars),
+    )
+    .unwrap();
     assert_eq!(
       loaded.merged.repos[0].auth,
-      Some(DoupBotRepoAuth::Ssh { key: Some(KEY.into()), key_path: Some(key_file.path().to_path_buf()) })
+      Some(DoupBotRepoAuth::Ssh(SshAuth { key: Some(KEY.into()), key_path: Some(key_file.path().to_path_buf()) }))
     );
     assert_eq!(loaded.file.unwrap().repos[0].auth, None);
   }
@@ -608,7 +907,7 @@ repos:
   fn loads_from_env_alone_when_no_file_exists() {
     let dir = TempDir::new().unwrap();
     let env = env(&[("DOUP_BOT_REPOS__0__ORIGIN", "https://github.com/c/d.git")]);
-    let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), env).unwrap();
+    let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), env, Vars::new(&no_vars)).unwrap();
     assert!(loaded.file.is_none());
     assert_eq!(loaded.merged.repos[0].origin, "https://github.com/c/d.git");
   }
@@ -616,20 +915,23 @@ repos:
   #[test]
   fn load_or_default_needs_no_file_or_repos() {
     let dir = TempDir::new().unwrap();
-    let loaded = load_or_default_with_env(Some(dir.path()), env(&[("DOUP_BOT_GIT_BACKEND", "grit")])).unwrap();
+    let loaded =
+      load_or_default_with_env(Some(dir.path()), env(&[("DOUP_BOT_GIT_BACKEND", "grit")]), Vars::new(&no_vars))
+        .unwrap();
     assert!(loaded.file.is_none());
     assert!(loaded.merged.repos.is_empty());
     assert_eq!(loaded.merged.git_backend, GitBackendKind::Grit);
 
     // The env is still validated.
-    let err = load_or_default_with_env(Some(dir.path()), env(&[("DOUP_BOT_NOPE", "x")])).unwrap_err();
+    let err =
+      load_or_default_with_env(Some(dir.path()), env(&[("DOUP_BOT_NOPE", "x")]), Vars::new(&no_vars)).unwrap_err();
     assert!(matches!(err, ConfigError::Schema(_)), "{err:?}");
     let repos = env(&[("DOUP_BOT_REPOS__0__ORIGIN", "https://github.com/c/d.git")]);
-    assert_eq!(load_or_default_with_env(Some(dir.path()), repos).unwrap().merged.repos.len(), 1);
+    assert_eq!(load_or_default_with_env(Some(dir.path()), repos, Vars::new(&no_vars)).unwrap().merged.repos.len(), 1);
 
     // As is a file, when one is found.
     dir.child("doupbot.yaml").write_str("repos: []\n").unwrap();
-    let err = load_or_default_with_env(Some(dir.path()), env(&[])).unwrap_err();
+    let err = load_or_default_with_env(Some(dir.path()), env(&[]), Vars::new(&no_vars)).unwrap_err();
     assert!(matches!(err, ConfigError::File { .. }), "{err:?}");
   }
 }

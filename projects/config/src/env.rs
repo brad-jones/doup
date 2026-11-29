@@ -13,7 +13,7 @@
 //! - Values are always strings; schemas accept numeric strings wherever they take a number.
 //! - Names are lowercased, so fields containing capitals can't be targeted.
 //! - Every var sharing the prefix becomes a key, and the schemas reject keys they don't know
-//!   (other than in plugin `with` config), so eg: `DOUP_BOT_LOG` fails validation.
+//!   (other than in `with` config), so eg: `DOUP_BOT_LOG` fails validation.
 //! - A segment that is empty, or starts or ends with `_`, is an error rather than being guessed at,
 //!   eg: `APP__X` (the old form of `APP_X`), `APP_X___Y` or `APP_X__`.
 

@@ -22,6 +22,13 @@ pub struct DoupRepoConfigFile {
   #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
   schema_uri: Option<String>,
 
+  /// An untyped property bag shared by every plugin. In the resolved view (see
+  /// [`View::Resolved`](crate::file::View::Resolved)) it has been merged into the `with` of the platform & every
+  /// ecosystem, whose own keys win. eg: a `github_token` needed by several plugins can be given once here.
+  /// Plugins ignore keys they don't know.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub with: Option<serde_json::Map<String, serde_json::Value>>,
+
   /// The platform that doup will operate against, submitting pull requests with
   /// it's dependency updates. Think github, gitlab, bitbucket, etc. ONE MUST BE GIVEN.
   pub platform: DoupRepoPlugin,
@@ -169,6 +176,19 @@ impl ConfigFile for DoupRepoConfigFile {
   fn set_source(&mut self, path: PathBuf) {
     self.source = Some(path)
   }
+
+  /// Merges the top-level `with` into every plugin's `with`, shallowly: a plugin's own key replaces the shared one
+  /// whole, even when both are objects.
+  fn apply_defaults(&mut self) {
+    let Some(shared) = self.with.as_ref().filter(|shared| !shared.is_empty()) else {
+      return;
+    };
+    for plugin in std::iter::once(&mut self.platform).chain(&mut self.ecosystems) {
+      let mut with = shared.clone();
+      with.extend(plugin.with.take().unwrap_or_default());
+      plugin.with = Some(with);
+    }
+  }
 }
 
 #[cfg(test)]
@@ -176,6 +196,7 @@ mod tests {
   use super::*;
   use crate::env::{layered_vars_to_value, vars_to_value};
   use crate::file::load_with_env;
+  use crate::interpolate::Vars;
   use assert_fs::{TempDir, prelude::*};
   use serde_json::json;
 
@@ -348,13 +369,66 @@ ecosystems:
       scope,
     )
     .unwrap();
-    let loaded = load_with_env::<DoupRepoConfigFile>(Some(dir.path()), env).unwrap();
+    let loaded = load_with_env::<DoupRepoConfigFile>(Some(dir.path()), env, Vars::new(&no_vars)).unwrap();
     (dir, loaded)
   }
 
   #[test]
   fn repo_env_prefix_includes_the_index() {
     assert_eq!(DoupRepoConfigFile::repo_env_prefix(3), "DOUP_REPO_3");
+  }
+
+  fn no_vars(_: &str) -> Option<String> {
+    None
+  }
+
+  const SHARED_WITH_YAML: &str = "
+with:
+  github_token: ${env:TOKEN}
+  nested: { a: shared }
+platform:
+  use: doup:github@^1
+  with:
+    nested: { b: own }
+ecosystems:
+  - use: doup:cargo@^1
+  - use: doup:npm@^1
+    with:
+      github_token: own
+";
+
+  #[test]
+  fn the_shared_with_is_merged_shallowly_into_every_plugin_once_resolved() {
+    let dir = TempDir::new().unwrap();
+    dir.child("doup.yaml").write_str(SHARED_WITH_YAML).unwrap();
+    let vars = |name: &str| (name == "TOKEN").then(|| "abc".to_string());
+    let loaded = load_with_env::<DoupRepoConfigFile>(Some(dir.path()), Value::Null, Vars::new(&vars)).unwrap();
+
+    let with = |plugin: &DoupRepoPlugin| Value::Object(plugin.with.clone().unwrap());
+    let merged = &loaded.merged;
+    assert_eq!(with(&merged.platform), json!({ "github_token": "abc", "nested": { "b": "own" } }));
+    assert_eq!(with(&merged.ecosystems[0]), json!({ "github_token": "abc", "nested": { "a": "shared" } }));
+    assert_eq!(with(&merged.ecosystems[1]), json!({ "github_token": "own", "nested": { "a": "shared" } }));
+
+    // The literal view is left exactly as written, so it can be saved.
+    let file = loaded.file.unwrap();
+    assert_eq!(file.with.as_ref().unwrap()["github_token"], json!("${env:TOKEN}"));
+    assert_eq!(file.ecosystems[0].with, None);
+    assert_eq!(DoupRepoConfigFile::from_yaml(&file.to_yaml().unwrap()).unwrap().with, file.with);
+  }
+
+  #[test]
+  fn env_can_supply_the_shared_with() {
+    let (_dir, loaded) = load_with(&[("DOUP_REPO_WITH__GITHUB_TOKEN", "abc")], None);
+    assert_eq!(loaded.merged.platform.with, json!({ "github_token": "abc" }).as_object().cloned());
+    assert_eq!(loaded.merged.ecosystems[0].with, json!({ "github_token": "abc" }).as_object().cloned());
+  }
+
+  #[test]
+  fn schema_only_accepts_an_object_as_the_shared_with() {
+    let plugin = json!({ "use": "doup:github" });
+    assert!(Schema::validate(&json!({ "with": { "a": "b" }, "platform": plugin, "ecosystems": [plugin] })).is_ok());
+    assert!(Schema::validate(&json!({ "with": "nope", "platform": plugin, "ecosystems": [plugin] })).is_err());
   }
 
   #[test]
@@ -418,7 +492,7 @@ ecosystems:
       Some(&DoupRepoConfigFile::repo_env_prefix(0)),
     )
     .unwrap();
-    let loaded = load_with_env::<DoupRepoConfigFile>(Some(dir.path()), env).unwrap();
+    let loaded = load_with_env::<DoupRepoConfigFile>(Some(dir.path()), env, Vars::new(&no_vars)).unwrap();
     assert!(loaded.file.is_none());
     assert_eq!(loaded.merged.platform.plugin, "doup:github@^1");
     assert_eq!(loaded.merged.ecosystems[0].plugin, "doup:npm@1.2.3");
@@ -455,7 +529,7 @@ ecosystems:
       DoupRepoConfigFile::ENV_PREFIX,
     )
     .unwrap();
-    let loaded = load_with_env::<DoupRepoConfigFile>(Some(dir.path()), env).unwrap();
+    let loaded = load_with_env::<DoupRepoConfigFile>(Some(dir.path()), env, Vars::new(&no_vars)).unwrap();
     assert!(loaded.file.is_none());
     assert_eq!(loaded.merged.platform.plugin, "doup:github@^1");
   }
@@ -464,7 +538,7 @@ ecosystems:
   fn no_file_and_incomplete_env_is_rejected() {
     let dir = TempDir::new().unwrap();
     let env = vars_to_value([], DoupRepoConfigFile::ENV_PREFIX).unwrap();
-    let err = load_with_env::<DoupRepoConfigFile>(Some(dir.path()), env).unwrap_err();
+    let err = load_with_env::<DoupRepoConfigFile>(Some(dir.path()), env, Vars::new(&no_vars)).unwrap_err();
     assert!(matches!(err, crate::ConfigError::Schema(_)), "{err:?}");
   }
 

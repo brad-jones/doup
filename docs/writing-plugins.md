@@ -121,6 +121,11 @@ The doc comments in the WIT package are the contract, in particular what each ex
 `apply-updates` may call `host-api.run`, and so on). They are in `wit/deps/doup-plugin-<version>/package.wit` after `wkg
 fetch`.
 
+The config given to `configure` is the plugin's `with` from `doup.yaml`, merged over the repo config's top-level `with`,
+which is shared by every plugin (eg: `with: { github_token: ${env:GITHUB_TOKEN} }`). So it may hold keys meant for other
+plugins: ignore keys you don't know rather than rejecting them, eg: don't use `#[serde(deny_unknown_fields)]`. By the
+time a plugin sees it, any `${env:...}` references have already been resolved by doup.
+
 ## 4. Build
 
 ```sh
