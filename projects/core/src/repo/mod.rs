@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::Semaphore;
 use tracing::{Instrument, debug, error, info, info_span, warn};
 
@@ -225,14 +226,10 @@ impl<L: PluginLoader> RepoJob<L> {
       }
       platform.list_closed_prs(&candidate_branches).await.map_err(|err| RepoError::ListClosedPrs(err.into()))
     };
-    let base_branch = async {
-      if self.dry_run {
-        return Ok(None);
-      }
-      repo.locked(repo.get().default_branch()).await.map(Some).map_err(|err| RepoError::DefaultBranch(err.into()))
-    };
-    let ((branches, head_statuses), open_prs, closed_prs, base_branch) =
-      tokio::try_join!(inspect_branches(repo), open_prs, closed_prs, base_branch)?;
+    info!("looking for existing work");
+    let (inspected, open_prs, closed_prs) = tokio::try_join!(inspect_branches(repo), open_prs, closed_prs)?;
+    let InspectedBranches { default_branch, branches, head_statuses } = inspected;
+    let base_branch = (!self.dry_run).then_some(default_branch);
     info!(branches = branches.len(), open_prs = open_prs.len(), closed_prs = closed_prs.len(), "found existing work");
 
     let open = open_prs.into_iter().map(|pr| ExistingPr {
@@ -313,23 +310,42 @@ async fn discover<P, E: Ecosystem>(
   Ok(discovered.into_iter().flatten().collect())
 }
 
+/// What [`inspect_branches`] found on `origin`.
+struct InspectedBranches {
+  default_branch: String,
+  /// The doup branches doup may rebuild or delete.
+  branches: Vec<String>,
+  /// The status of every doup branch.
+  head_statuses: HashMap<String, HeadStatus>,
+}
+
 /// Lists the doup branches on `origin` that doup may rebuild or delete, along with the status of every doup branch.
 ///
 /// A branch that someone other than doup has committed to is never returned, so it is never deleted, and its
 /// status is [`HeadStatus::ForeignCommits`], so it is never rebuilt.
-async fn inspect_branches(repo: &SharedRepo) -> Result<(Vec<String>, HashMap<String, HeadStatus>), RepoError> {
+///
+/// Every branch's tip comes from one listing of `origin`, but each branch still needs a fetch of its own, one
+/// after the other as they share the clone. So each one is logged (& shown as a spinner on a terminal).
+async fn inspect_branches(repo: &SharedRepo) -> Result<InspectedBranches, RepoError> {
   repo
     .locked(async {
       let cloned = repo.get();
       let mut branches = Vec::new();
-      let mut statuses = HashMap::new();
-      let all = cloned.list_remote_branches().await.map_err(|err| RepoError::ListBranches(err.into()))?;
-      for branch in all.into_iter().filter(|branch| branch.starts_with(DOUP_BRANCH_PREFIX)) {
-        let status = match cloned.branch_status(&branch).await {
+      let mut head_statuses = HashMap::new();
+      let heads = cloned.remote_heads().await.map_err(|err| RepoError::ListBranches(err.into()))?;
+      let doup_branches: Vec<&str> = heads.branches().filter(|branch| branch.starts_with(DOUP_BRANCH_PREFIX)).collect();
+      let total = doup_branches.len();
+      if total > 0 {
+        info!(count = total, "inspecting branches");
+      }
+      for (index, branch) in doup_branches.into_iter().enumerate() {
+        let span = info_span!("branch", name = %branch, indicatif.pb_show = tracing::field::Empty);
+        let started = Instant::now();
+        let status = match cloned.branch_status_at(branch, &heads).instrument(span.clone()).await {
           Ok(status) => status,
           // Deleted since it was listed, so there's nothing left to inspect.
           Err(GitError::BranchNotFound { .. }) => continue,
-          Err(source) => return Err(RepoError::InspectBranch { branch, source: source.into() }),
+          Err(source) => return Err(RepoError::InspectBranch { branch: branch.to_owned(), source: source.into() }),
         };
         // A branch with no authors has no commits of its own (eg: it was merged), so it's safe to delete.
         let only_doup = status.authors().iter().all(|author| author == cloned.identity().email());
@@ -338,13 +354,19 @@ async fn inspect_branches(repo: &SharedRepo) -> Result<(Vec<String>, HashMap<Str
           (true, true) => HeadStatus::Behind,
           (true, false) => HeadStatus::UpToDate,
         };
-        debug!(%branch, ?head_status, "inspected branch");
-        statuses.insert(branch.clone(), head_status);
+        info!(
+          parent: &span,
+          progress = %format_args!("{}/{total}", index + 1),
+          ?head_status,
+          elapsed_ms = started.elapsed().as_millis() as u64,
+          "inspected branch"
+        );
+        head_statuses.insert(branch.to_owned(), head_status);
         if only_doup {
-          branches.push(branch);
+          branches.push(branch.to_owned());
         }
       }
-      Ok((branches, statuses))
+      Ok(InspectedBranches { default_branch: heads.default_branch.clone(), branches, head_statuses })
     })
     .await
 }

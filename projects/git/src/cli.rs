@@ -1,7 +1,10 @@
 use crate::auth::basic_auth_header;
 use crate::remote_url::{RemoteUrl, redact};
 use crate::ssh_agent::SshAgent;
-use crate::{Auth, CloneOptions, ClonedRepo, GitBackend, GitCommit, GitError, LocalRepo, RemoteTips, Worktree};
+use crate::{
+  Auth, CloneOptions, ClonedRepo, GitBackend, GitCommit, GitError, LocalRepo, RemoteHeads, RemoteTips, Worktree,
+};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -69,6 +72,15 @@ impl GitBackend for GitCli {
     let result = run(invocation, |stderr| classify_failure(repo.url(), stderr)).await;
     drop(agent);
     parse_remote_tips(&String::from_utf8_lossy(&result?), branch)
+      .ok_or_else(|| GitError::NoDefaultBranch { url: redact(repo.url()) })
+  }
+
+  async fn remote_heads(&self, repo: &ClonedRepo) -> Result<RemoteHeads, GitError> {
+    let agent = SshAgent::for_auth(repo.auth())?;
+    let invocation = ls_remote_heads_invocation(repo, agent.as_ref())?;
+    let result = run(invocation, |stderr| classify_failure(repo.url(), stderr)).await;
+    drop(agent);
+    parse_remote_heads(&String::from_utf8_lossy(&result?))
       .ok_or_else(|| GitError::NoDefaultBranch { url: redact(repo.url()) })
   }
 
@@ -263,6 +275,15 @@ fn ls_remote_tips_invocation(
   })
 }
 
+fn ls_remote_heads_invocation(repo: &ClonedRepo, agent: Option<&SshAgent>) -> Result<Invocation, GitError> {
+  Ok(Invocation {
+    args: ["ls-remote", "--symref", "origin", "HEAD", "refs/heads/*"].map(Into::into).into(),
+    envs: auth_envs(repo.url(), repo.auth(), agent)?,
+    current_dir: Some(repo.path().to_path_buf()),
+    stdin: None,
+  })
+}
+
 fn fetch_branch_invocation(
   repo: &ClonedRepo,
   branch: &str,
@@ -391,8 +412,13 @@ fn parse_ls_remote(stdout: &str) -> Vec<String> {
 /// Reads `git ls-remote --symref origin HEAD refs/heads/<branch>` output, `None` when `HEAD` does
 /// not point at a branch with a commit.
 fn parse_remote_tips(stdout: &str, branch: Option<&str>) -> Option<RemoteTips> {
-  let branch_ref = branch.map(|branch| format!("refs/heads/{branch}"));
-  let (mut default_branch, mut default_tip, mut branch_tip) = (None, None, None);
+  parse_remote_heads(stdout).map(|heads| heads.tips(branch))
+}
+
+/// Reads `git ls-remote --symref origin HEAD <branch patterns>...` output, `None` when `HEAD` does
+/// not point at a branch with a commit.
+fn parse_remote_heads(stdout: &str) -> Option<RemoteHeads> {
+  let (mut default_branch, mut default_tip, mut branch_tips) = (None, None, BTreeMap::new());
   for (value, name) in stdout.lines().filter_map(|line| line.trim_end().split_once('\t')) {
     if let Some(target) = value.strip_prefix("ref: ") {
       if name == "HEAD" {
@@ -400,15 +426,11 @@ fn parse_remote_tips(stdout: &str, branch: Option<&str>) -> Option<RemoteTips> {
       }
     } else if name == "HEAD" {
       default_tip = Some(value);
-    } else if branch_ref.as_deref() == Some(name) {
-      branch_tip = Some(value);
+    } else if let Some(branch) = name.strip_prefix("refs/heads/") {
+      branch_tips.insert(branch.to_owned(), value.to_owned());
     }
   }
-  Some(RemoteTips {
-    default_branch: default_branch?.to_owned(),
-    default_tip: default_tip?.to_owned(),
-    branch_tip: branch_tip.map(str::to_owned),
-  })
+  Some(RemoteHeads { default_branch: default_branch?.to_owned(), default_tip: default_tip?.to_owned(), branch_tips })
 }
 
 /// Reads `git cat-file --batch` output: per object, `<id> <type> <size>\n<content>\n`.
@@ -611,6 +633,13 @@ mod tests {
   }
 
   #[test]
+  fn builds_ls_remote_for_the_default_branch_and_every_branch() {
+    let invocation = ls_remote_heads_invocation(&https_repo(), None).unwrap();
+    assert_eq!(args(&invocation), ["ls-remote", "--symref", "origin", "HEAD", "refs/heads/*"]);
+    assert_eq!(env(&invocation, "GIT_CONFIG_VALUE_0"), Some(basic_auth_header("user", "hunter2").as_str()));
+  }
+
+  #[test]
   fn builds_a_blobless_branch_fetch_that_excludes_the_default_branch() {
     let invocation = fetch_branch_invocation(&https_repo(), "-x", "main", None).unwrap();
     assert_eq!(
@@ -639,6 +668,16 @@ mod tests {
     assert_eq!(parse_remote_tips(stdout, Some("y")).unwrap().branch_tip, None);
     assert_eq!(parse_remote_tips("1111\tHEAD\n", None), None, "detached HEAD");
     assert_eq!(parse_remote_tips("ref: refs/heads/main\tHEAD\n", None), None, "unborn HEAD");
+  }
+
+  #[test]
+  fn parses_remote_heads() {
+    let stdout = "ref: refs/heads/main\tHEAD\n1111\tHEAD\n1111\trefs/heads/main\n3333\trefs/heads/doup/x\r\n";
+    let heads = parse_remote_heads(stdout).unwrap();
+    assert_eq!((heads.default_branch.as_str(), heads.default_tip.as_str()), ("main", "1111"));
+    assert_eq!(heads.branches().collect::<Vec<_>>(), ["doup/x", "main"]);
+    assert_eq!(heads.branch_tips["doup/x"], "3333");
+    assert_eq!(parse_remote_heads("1111\trefs/heads/main\n"), None, "no HEAD");
   }
 
   #[test]

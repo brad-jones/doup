@@ -45,9 +45,6 @@ pub enum RepoError {
   #[error("failed to inspect branch '{branch}'")]
   InspectBranch { branch: String, source: Box<GitError> },
 
-  #[error("failed to read the remote's default branch")]
-  DefaultBranch(#[source] Box<GitError>),
-
   #[error("failed to list open pull requests")]
   ListOpenPrs(#[source] Box<PluginError>),
 

@@ -25,6 +25,8 @@ let commits = repo.branch_commits("doup/foo").await?; // like `git log origin/HE
 let authors = repo.branch_authors("doup/foo").await?; // their `%ae`, sorted and deduplicated
 let behind = repo.branch_is_behind("doup/foo").await?; // true when it lacks the default branch's tip
 let status = repo.branch_status("doup/foo").await?; // authors & behind together, fetching only once
+let heads = repo.remote_heads().await?; // the default branch & every branch's tip, in one `ls-remote`
+let status = repo.branch_status_at("doup/foo", &heads).await?; // as above, reusing the tips in `heads`
 repo.delete_remote_branch("doup/old").await?; // like `git push --force-with-lease origin :doup/old`
 
 let worktree = repo.worktree_add("doup/foo").await?; // like `git worktree add -B doup/foo <tmp> HEAD`
@@ -70,6 +72,8 @@ created or force-pushed since cloning):
   branch strictly behind the default branch, rather than failing with `GitError::NoUniqueCommits`.
 - `branch_status` returns a `BranchStatus` with both `authors()` and `is_behind()`, from a single fetch. Like
   `branch_is_behind` it never fails with `GitError::NoUniqueCommits`: such a branch has no authors and is behind.
+- Each of these asks `origin` for the branch's tip before fetching. To inspect many branches, list every tip once with
+  `remote_heads` and pass it to `branch_status_at`, which only fetches, halving the round trips to `origin`.
 
 ### Worktrees
 

@@ -1,4 +1,5 @@
 use crate::{CloneOptions, ClonedRepo, GitCommit, GitError, LocalRepo, Worktree};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 
@@ -12,6 +13,34 @@ pub struct RemoteTips {
   pub default_tip: String,
   /// The full hex id of the commit at the tip of the requested branch, when it exists.
   pub branch_tip: Option<String>,
+}
+
+/// What `origin` says about its default branch and every one of its branches, all from one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RemoteHeads {
+  /// The short name of the branch `origin`'s `HEAD` points at.
+  pub default_branch: String,
+  /// The full hex id of the commit at the tip of the default branch.
+  pub default_tip: String,
+  /// The full hex id of the commit at the tip of every branch, by short name, the default branch included.
+  pub branch_tips: BTreeMap<String, String>,
+}
+
+impl RemoteHeads {
+  /// The short names of every branch on `origin`, sorted.
+  pub fn branches(&self) -> impl Iterator<Item = &str> {
+    self.branch_tips.keys().map(String::as_str)
+  }
+
+  /// These heads narrowed down to the default branch & `branch`, as [`GitBackend::remote_tips`] reports them.
+  pub fn tips(&self, branch: Option<&str>) -> RemoteTips {
+    RemoteTips {
+      default_branch: self.default_branch.clone(),
+      default_tip: self.default_tip.clone(),
+      branch_tip: branch.and_then(|branch| self.branch_tips.get(branch)).cloned(),
+    }
+  }
 }
 
 /// A strategy for carrying out Git operations.
@@ -54,6 +83,14 @@ pub trait GitBackend: Send + Sync {
     repo: &ClonedRepo,
     branch: Option<&str>,
   ) -> impl Future<Output = Result<RemoteTips, GitError>> + Send;
+
+  /// Asks `origin` for its default branch and the tip of every branch, like
+  /// `git ls-remote --symref origin HEAD 'refs/heads/*'`.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Self::remote_tips`].
+  fn remote_heads(&self, repo: &ClonedRepo) -> impl Future<Output = Result<RemoteHeads, GitError>> + Send;
 
   /// Fetches the commits on `origin`'s `branch` that are not on its `exclude` branch, without file
   /// contents, into `refs/remotes/origin/<branch>`. Like `git fetch --filter=blob:none

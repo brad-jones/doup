@@ -401,6 +401,46 @@ macro_rules! backend_contract_tests {
       }
 
       #[tokio::test]
+      async fn lists_every_remote_head_at_once() {
+        let fixture = Fixture::new();
+        fixture.add_branch("doup/same");
+        let repo = shallow_clone(&fixture).await;
+        let heads = repo.remote_heads().await.unwrap();
+        assert_eq!((heads.default_branch.as_str(), heads.default_tip.as_str()), ("main", fixture.tip("main").unwrap().as_str()));
+        assert_eq!(heads.branches().collect::<Vec<_>>(), ["doup/same", "feature", "main"]);
+        assert_eq!(heads.branch_tips["feature"], fixture.tip("feature").unwrap());
+        assert_eq!(heads.branch_tips["doup/same"], heads.default_tip);
+      }
+
+      #[tokio::test]
+      async fn reports_a_branchs_status_from_listed_heads() {
+        let fixture = Fixture::new();
+        fixture.add_branch("merged");
+        fixture.add_branch("gone");
+        fixture.commit("feature", "amy@example.com", "more");
+        fixture.commit("main", "late@example.com", "late");
+        let repo = shallow_clone(&fixture).await;
+        let heads = repo.remote_heads().await.unwrap();
+
+        for branch in ["feature", "merged", "main"] {
+          let status = repo.branch_status_at(branch, &heads).await.unwrap();
+          assert_eq!(status, repo.branch_status(branch).await.unwrap(), "{branch}");
+        }
+
+        let err = repo.branch_status_at("nope", &heads).await.unwrap_err();
+        assert!(matches!(&err, GitError::BranchNotFound { branch } if branch == "nope"), "{err:?}");
+        let err = repo.branch_status_at(" ", &heads).await.unwrap_err();
+        assert!(matches!(err, GitError::EmptyBranch), "{err:?}");
+
+        // Deleted since it was listed, so the fetch finds nothing.
+        fixture.commit("gone", "amy@example.com", "gone");
+        let heads = repo.remote_heads().await.unwrap();
+        repo.delete_remote_branch("gone").await.unwrap();
+        let err = repo.branch_status_at("gone", &heads).await.unwrap_err();
+        assert!(matches!(&err, GitError::BranchNotFound { branch } if branch == "gone"), "{err:?}");
+      }
+
+      #[tokio::test]
       async fn reports_unknown_and_blank_branches() {
         let fixture = Fixture::new();
         let repo = shallow_clone(&fixture).await;

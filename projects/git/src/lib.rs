@@ -30,7 +30,7 @@ mod worktree;
 mod test_support;
 
 pub use auth::Auth;
-pub use backend::{GitBackend, RemoteTips};
+pub use backend::{GitBackend, RemoteHeads, RemoteTips};
 pub use branch::{DOUP_BRANCH_PREFIX, UpdateBranch};
 pub use cli::GitCli;
 pub use cloned_repo::{BranchStatus, ClonedRepo};

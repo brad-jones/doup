@@ -1,6 +1,8 @@
 use crate::remote_url::{RemoteUrl, redact};
 use crate::ssh_agent::SshAgent;
-use crate::{Auth, CloneOptions, ClonedRepo, GitBackend, GitCommit, GitError, LocalRepo, RemoteTips, Worktree};
+use crate::{
+  Auth, CloneOptions, ClonedRepo, GitBackend, GitCommit, GitError, LocalRepo, RemoteHeads, RemoteTips, Worktree,
+};
 use grit_lib::config::ConfigSet;
 use grit_lib::config::environment::{ConfigOverride, Environment, RepositoryOptions};
 use grit_lib::error::{Error, RemoteUnreadableReason};
@@ -68,6 +70,15 @@ impl GitBackend for Grit {
     let (repo, branch) = (repo.clone(), branch.map(str::to_owned));
     let result =
       tokio::task::spawn_blocking(move || remote_tips_blocking(&repo, branch.as_deref(), ssh_command)).await?;
+    drop(agent);
+    result
+  }
+
+  async fn remote_heads(&self, repo: &ClonedRepo) -> Result<RemoteHeads, GitError> {
+    let agent = SshAgent::for_auth(repo.auth())?;
+    let ssh_command = agent.as_ref().map(SshAgent::ssh_command).transpose()?;
+    let repo = repo.clone();
+    let result = tokio::task::spawn_blocking(move || remote_heads_blocking(&repo, ssh_command)).await?;
     drop(agent);
     result
   }
@@ -398,8 +409,21 @@ fn remote_tips_blocking(
   branch: Option<&str>,
   ssh_command: Option<String>,
 ) -> Result<RemoteTips, GitError> {
-  let branch_ref = branch.map(|branch| format!("refs/heads/{branch}"));
-  let prefixes = std::iter::once("HEAD".to_owned()).chain(branch_ref.clone()).collect();
+  let prefixes =
+    std::iter::once("HEAD".to_owned()).chain(branch.map(|branch| format!("refs/heads/{branch}"))).collect();
+  Ok(remote_heads_matching(repo, prefixes, ssh_command)?.tips(branch))
+}
+
+fn remote_heads_blocking(repo: &ClonedRepo, ssh_command: Option<String>) -> Result<RemoteHeads, GitError> {
+  remote_heads_matching(repo, vec!["HEAD".to_owned(), "refs/heads/*".to_owned()], ssh_command)
+}
+
+/// Lists `HEAD` & the branches matching `prefixes` (`git ls-remote` patterns) on `repo`'s `origin`.
+fn remote_heads_matching(
+  repo: &ClonedRepo,
+  prefixes: Vec<String>,
+  ssh_command: Option<String>,
+) -> Result<RemoteHeads, GitError> {
   let list = ListRefsOptions { symrefs: true, prefixes, ..ListRefsOptions::default() };
   let refs = ls_remote(repo, ssh_command, &list)?;
 
@@ -408,10 +432,13 @@ fn remote_tips_blocking(
   let (Some(head), Some(default_branch)) = (head, default_branch) else {
     return Err(GitError::NoDefaultBranch { url: redact(repo.url()) });
   };
-  Ok(RemoteTips {
+  Ok(RemoteHeads {
     default_branch: default_branch.to_owned(),
     default_tip: head.oid.to_hex(),
-    branch_tip: refs.iter().find(|r| Some(&r.name) == branch_ref.as_ref()).map(|r| r.oid.to_hex()),
+    branch_tips: refs
+      .iter()
+      .filter_map(|r| Some((r.name.strip_prefix("refs/heads/")?.to_owned(), r.oid.to_hex())))
+      .collect(),
   })
 }
 
@@ -465,6 +492,7 @@ fn is_local(remote: &Remote) -> bool {
 ///
 /// git's upload-pack refuses a deepen-not fetch that would send nothing, but grit's in-process
 /// one, serving local remotes, sends the whole history instead. So that case is caught first.
+/// A missing `branch` is left for the fetch to report.
 fn has_unique_commits(
   git_repo: &Repository,
   repo: &ClonedRepo,
@@ -474,6 +502,10 @@ fn has_unique_commits(
   let git_dir = resolve_local_remote_git_dir(repo.url(), git_repo.git_dir(), Some(repo.path()));
   let remote_repo = Repository::open(&git_dir, &RepositoryOptions::with_environment(git_repo.environment().clone()))?;
   let (tip, exclude) = (format!("refs/heads/{branch}"), format!("^refs/heads/{exclude}"));
+  // Listing, rather than resolving, tells a missing ref apart from a failure to read one.
+  if !remote_repo.references().list("refs/heads/")?.iter().any(|(name, _)| name.as_str() == tip) {
+    return Ok(true);
+  }
   Ok(remote_repo.revwalk().count(&[&tip, &exclude], &RevWalkListOptions::default())? > 0)
 }
 

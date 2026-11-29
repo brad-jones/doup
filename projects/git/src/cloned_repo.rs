@@ -1,5 +1,5 @@
 use crate::remote_url::redact;
-use crate::{Auth, CloneOptions, Git, GitBackend, GitCommit, GitError, Identity, Worktree};
+use crate::{Auth, CloneOptions, Git, GitBackend, GitCommit, GitError, Identity, RemoteHeads, RemoteTips, Worktree};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -166,6 +166,20 @@ impl ClonedRepo {
     Ok(crate::delegate_git!(git.remote_tips(self, None).await)?.default_branch)
   }
 
+  /// `origin`'s default branch & the tip of every one of its branches, like `git ls-remote --symref
+  /// origin HEAD 'refs/heads/*'`, from a single request.
+  ///
+  /// Pass it to [`Self::branch_status_at`] to inspect many branches without asking `origin` for
+  /// each one's tip.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Self::default_branch`].
+  pub async fn remote_heads(&self) -> Result<RemoteHeads, GitError> {
+    let git = &self.git;
+    crate::delegate_git!(git.remote_heads(self).await)
+  }
+
   /// Fetches the commits `branch` on `origin` has on top of `origin`'s default branch into
   /// `refs/remotes/origin/<branch>`, whatever state the clone is in.
   ///
@@ -253,7 +267,30 @@ impl ClonedRepo {
   ///
   /// As for [`Self::branch_is_behind`].
   pub async fn branch_status(&self, branch: &str) -> Result<BranchStatus, GitError> {
-    let default_tip = match self.fetch_unique(branch).await {
+    let tips = self.remote_tips(branch).await?;
+    self.status_at(branch, tips).await
+  }
+
+  /// Like [`Self::branch_status`], but with the tips `heads` (from [`Self::remote_heads`]) has,
+  /// instead of asking `origin` for them again. Only the fetch reaches `origin`, and none at all
+  /// when `branch` is at the default branch's tip.
+  ///
+  /// When `branch` has moved since `heads` was listed, its new commits are what's fetched, but
+  /// whether it is behind is still judged against the default branch's tip in `heads`.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Self::branch_status`]. [`GitError::BranchNotFound`] when `heads` has no such
+  /// branch, or it has been deleted since.
+  pub async fn branch_status_at(&self, branch: &str, heads: &RemoteHeads) -> Result<BranchStatus, GitError> {
+    if branch.trim().is_empty() {
+      return Err(GitError::EmptyBranch);
+    }
+    self.status_at(branch, heads.tips(Some(branch))).await
+  }
+
+  async fn status_at(&self, branch: &str, tips: RemoteTips) -> Result<BranchStatus, GitError> {
+    let default_tip = match self.fetch_unique_at(branch, tips).await {
       Ok(Some(default_tip)) => default_tip,
       Ok(None) => return Ok(BranchStatus { authors: Vec::new(), behind: false }),
       Err(GitError::NoUniqueCommits { .. }) => return Ok(BranchStatus { authors: Vec::new(), behind: true }),
@@ -273,15 +310,26 @@ impl ClonedRepo {
   /// Fetches `branch`'s own commits, returning the default branch's tip they were fetched
   /// against, or `None` when there is nothing to fetch because `branch`'s tip is that tip.
   async fn fetch_unique(&self, branch: &str) -> Result<Option<String>, GitError> {
+    let tips = self.remote_tips(branch).await?;
+    self.fetch_unique_at(branch, tips).await
+  }
+
+  /// Asks `origin` for the tips [`Self::fetch_unique_at`] needs.
+  async fn remote_tips(&self, branch: &str) -> Result<RemoteTips, GitError> {
     if branch.trim().is_empty() {
       return Err(GitError::EmptyBranch);
     }
     let git = &self.git;
-    let tips = crate::delegate_git!(git.remote_tips(self, Some(branch)).await)?;
+    crate::delegate_git!(git.remote_tips(self, Some(branch)).await)
+  }
+
+  /// [`Self::fetch_unique`] with `origin`'s tips already known.
+  async fn fetch_unique_at(&self, branch: &str, tips: RemoteTips) -> Result<Option<String>, GitError> {
     let tip = tips.branch_tip.ok_or_else(|| GitError::BranchNotFound { branch: branch.to_owned() })?;
     if tip == tips.default_tip {
       return Ok(None);
     }
+    let git = &self.git;
     crate::delegate_git!(git.fetch_branch(self, branch, &tips.default_branch).await)?;
     Ok(Some(tips.default_tip))
   }

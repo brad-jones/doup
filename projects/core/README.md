@@ -164,12 +164,16 @@ it.
 | `repo`       | `origin` (redacted) | Everything done to a repo.               |
 | `ecosystem`  | `name`              | Discovering an ecosystem's dependencies. |
 | `dependency` | `name`, `ecosystem` | Looking up a dependency's versions.      |
+| `branch`     | `name`              | Inspecting an existing doup branch.      |
 | `action`     | `action`            | Carrying out an action.                  |
 | `download`   | `package`,`version` | Downloading a package plugin.            |
 
-Events are `info` for progress (eg: `update available`, `planned` with `action` & `reason`, `done` with `url`), `debug`
-for detail, `warn` for problems that don't fail anything (eg: release notes couldn't be fetched) & `error` for failures,
-with the error in an `error` field.
+The `branch` & `download` spans are shown as spinners/progress bars when the CLI writes human readable logs to a
+terminal, as both wait on the network.
+
+Events are `info` for progress (eg: `update available`, `inspected branch` with `progress`, `planned` with `action` &
+`reason`, `done` with `url`), `debug` for detail, `warn` for problems that don't fail anything (eg: release notes
+couldn't be fetched) & `error` for failures, with the error in an `error` field.
 
 ## Locking
 
