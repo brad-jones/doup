@@ -126,8 +126,23 @@ jobs:
     steps:
       - name: ⬇️ Download Built Artifacts
         uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
       - run: tree .
       - run: ls -hal .
+
+      # ├── aarch64-unknown-linux-gnu
+      # │   └── doup
+      # ├── aarch64-unknown-linux-musl
+      # │   └── doup
+      # ├── plugins
+      # │   ├── doup_ecosystem_plugin_cargo.wasm
+      # │   └── doup_platform_plugin_github.wasm
+      # ├── x86_64-unknown-linux-gnu
+      # │   └── doup
+      # └── x86_64-unknown-linux-musl
+      #     └── doup
 
       #- name: ⬇️ Git Checkout
       #  uses: actions/checkout@v7
