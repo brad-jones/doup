@@ -130,8 +130,6 @@ tasks:
 
   test:integration:
     desc: Runs the integration tests under each crate's tests/ dir, for a given target.
-    summary: |
-      Tests that exercise unsafe code are ignored here, test:miri runs them instead.
     deps:
       - init:rustup
     cmds:

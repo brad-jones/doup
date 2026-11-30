@@ -1,11 +1,10 @@
-name: Continuous Integration
+name: CI/CD
 
 on:
   workflow_dispatch:
-  # Disable for now, until we really need it, don't want to waste avrea build minutes
-  #push:
-  #  branches:
-  #    - master
+  push:
+    branches:
+      - master
 
 jobs:
   check:
@@ -19,7 +18,7 @@ jobs:
       - name: ✨ Install pixi
         uses: prefix-dev/setup-pixi@v0.11.3
         with:
-          pixi-version: v0.84.2
+          pixi-version: v0.85.0
           activate-environment: true
 
       - name: 💾 Install sccache
@@ -37,18 +36,20 @@ jobs:
     needs: check
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    env:
+      RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, os: avrea-ubuntu-26.04-4-vcpu, exeSuffix: "" }
-          #- { target: x86_64-unknown-linux-musl, os: avrea-ubuntu-26.04-4-vcpu, exeSuffix: "" }
-          #- { target: aarch64-unknown-linux-gnu, os: avrea-ubuntu-26.04-arm-4-vcpu, exeSuffix: "" }
-          #- { target: aarch64-unknown-linux-musl, os: avrea-ubuntu-26.04-arm-4-vcpu, exeSuffix: "" }
-          #- { target: x86_64-pc-windows-msvc, os: avrea-windows-2025-4-vcpu, exeSuffix: ".exe" }
-          #- { target: aarch64-pc-windows-msvc, os: windows-11-arm, exeSuffix: ".exe" }
-          #- { target: x86_64-apple-darwin, os: macos-15-intel, exeSuffix: "" }
-          #- { target: aarch64-apple-darwin, os: avrea-macos-26-8-vcpu, exeSuffix: "" }
+          - { target: x86_64-unknown-linux-gnu, os: avrea-ubuntu-26.04-4-vcpu, exeSuffix: "", plugins: true }
+          - { target: x86_64-unknown-linux-musl, os: avrea-ubuntu-26.04-4-vcpu, exeSuffix: "", plugins: false }
+          - { target: aarch64-unknown-linux-gnu, os: avrea-ubuntu-26.04-arm-4-vcpu, exeSuffix: "", plugins: false }
+          - { target: aarch64-unknown-linux-musl, os: avrea-ubuntu-26.04-arm-4-vcpu, exeSuffix: "", plugins: false }
+          #- { target: x86_64-pc-windows-msvc, os: avrea-windows-2025-4-vcpu, exeSuffix: ".exe", plugins: false }
+          #- { target: aarch64-pc-windows-msvc, os: windows-11-arm, exeSuffix: ".exe", plugins: false }
+          #- { target: x86_64-apple-darwin, os: macos-15-intel, exeSuffix: "", plugins: false }
+          #- { target: aarch64-apple-darwin, os: avrea-macos-26-8-vcpu, exeSuffix: "", plugins: false }
     steps:
       - name: ⬇️ Git Checkout
         uses: actions/checkout@v7
@@ -56,7 +57,7 @@ jobs:
       - name: ✨ Install pixi
         uses: prefix-dev/setup-pixi@v0.11.3
         with:
-          pixi-version: v0.84.2
+          pixi-version: v0.85.0
           activate-environment: true
 
       - name: 🧰 Install musl-tools
@@ -88,7 +89,6 @@ jobs:
       - name: 🧪 Run Integration Tests
         run: task test:integration
         env:
-          RUSTC_WRAPPER: sccache
           TARGET: ${{ matrix.target }}
           DOUP_TEST_SSH_URL: ${{ vars.DOUP_TEST_SSH_URL }}
           DOUP_TEST_SSH_KEY: ${{ secrets.DOUP_TEST_SSH_KEY }}
@@ -96,7 +96,6 @@ jobs:
       - name: 🏗️ Build CLI
         run: task build:cli
         env:
-          RUSTC_WRAPPER: sccache
           TARGET: ${{ matrix.target }}
 
       - name: 🧪 Smoke Test Binary
@@ -108,3 +107,33 @@ jobs:
           name: ${{ matrix.target }}
           path: ./target/${{ matrix.target }}/release/doup${{ matrix.exeSuffix }}
           retention-days: 1
+
+      - name: 🏗️ Build Plugins
+        if: matrix.plugins
+        run: task build:plugins
+
+      - name: ⬆️ Upload Plugins
+        if: matrix.plugins
+        uses: actions/upload-artifact@v7
+        with:
+          name: plugins
+          path: ./target/wasm32-wasip3/release/*.wasm
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: avrea-ubuntu-26.04-4-vcpu
+    steps:
+      - name: ⬇️ Download Built Artifacts
+        uses: actions/download-artifact@v8
+      - run: tree .
+      - run: ls -hal .
+
+      #- name: ⬇️ Git Checkout
+      #  uses: actions/checkout@v7
+      #
+      #- name: ✨ Install pixi
+      #  uses: prefix-dev/setup-pixi@v0.11.3
+      #  with:
+      #    pixi-version: v0.85.0
+      #    activate-environment: true
