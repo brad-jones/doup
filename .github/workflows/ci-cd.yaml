@@ -88,6 +88,13 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
+      # Ensure that all artifacts that we build now have the next version number,
+      # even if we decide not to release, at least we do not have to build again.
+      - name: 🔢 Bumping from ${{ needs.versions.outputs.current }} to ${{ needs.versions.outputs.next }}
+        run: task bump:version
+        env:
+          VERSION: ${{ needs.versions.outputs.next }}
+
       - name: 🧰 Install musl-tools
         if: endsWith(matrix.target, '-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -120,11 +127,6 @@ jobs:
           TARGET: ${{ matrix.target }}
           DOUP_TEST_SSH_URL: ${{ vars.DOUP_TEST_SSH_URL }}
           DOUP_TEST_SSH_KEY: ${{ secrets.DOUP_TEST_SSH_KEY }}
-
-      - name: Bumping from ${{ needs.versions.outputs.current }} to ${{ needs.versions.outputs.next }}
-        run: task bump:version
-        env:
-          VERSION: ${{ needs.versions.outputs.next }}
 
       - name: 🏗️ Build CLI
         run: task build:cli
