@@ -13,4 +13,4 @@ pre-commit:
 commit-msg:
   commands:
     lint:
-      run: pixi run -- cog verify -f {1}
+      run: pixi run -- convco check --from-stdin --strip < {1}

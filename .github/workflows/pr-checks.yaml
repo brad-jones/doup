@@ -5,6 +5,9 @@ on:
     branches:
       - master
 
+env:
+  CI: true
+
 jobs:
   lint:
     runs-on: avrea-ubuntu-26.04-4-vcpu
@@ -32,7 +35,7 @@ jobs:
       - name: 👮 Lint Code Base
         run: task lint
         env:
-          COG_RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+          COMMIT_RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
 
   test-unit:
     runs-on: avrea-ubuntu-26.04-4-vcpu

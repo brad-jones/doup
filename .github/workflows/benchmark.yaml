@@ -3,6 +3,9 @@ name: Benchmark Runners
 on:
   workflow_dispatch:
 
+env:
+  CI: true
+
 jobs:
   build_github-4x16:
     runs-on: ubuntu-26.04

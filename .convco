@@ -1,0 +1,19 @@
+treatMajorZeroAsStable: true
+types:
+- { type: feat, increment: Minor, section: Added, hidden: false }
+- { type: fix, increment: Patch, section: Fixed, hidden: false }
+- { type: build, increment: None, section: Changed, hidden: false }
+- { type: chore, increment: Patch, section: Changed, hidden: false }
+- { type: ci, increment: None, section: Changed, hidden: false }
+- { type: docs, increment: None, section: Changed, hidden: false }
+- { type: style, increment: None, section: Changed, hidden: false }
+- { type: refactor, increment: None, section: Changed, hidden: false }
+- { type: perf, increment: None, section: Changed, hidden: false }
+- { type: test, increment: None, section: Changed, hidden: false }
+header: |
+  # Changelog
+
+  All notable changes to this project will be documented in this file.
+
+  The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+  and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).

@@ -78,6 +78,28 @@ tasks:
       - rustup install --no-self-update
       - if: '[ -n "$TARGET" ]'
         cmd: rustup target add {{.TARGET}}
+      - task: init:rustup:cargo-edit
+
+  init:rustup:cargo-edit:
+    status:
+      - '[ -x ".pixi/envs/default/.cargo/bin/cargo-set-version" ]'
+    cmds:
+      - cargo install cargo-edit
+
+  bump:version:
+    desc: Bumps all workspace packages to the given version number (typically generated with convco).
+    summary: |
+      We release all artifacts from this monorepo under a single version number.
+      Not only does this keep things simple but it also makes it very easy to
+      determine if your plugins are compatible with the host doup CLI.
+    deps:
+      - init:rustup
+    requires:
+      vars:
+        - VERSION
+    cmds:
+      - cargo set-version --workspace {{.VERSION}}
+      - sed -i -E 's/^package doup:plugin@[^;]+;/package doup:plugin@{{.VERSION}};/' projects/plugins/wit/plugin.wit
 
   update:
     desc: Interactively updates our dependencies to their latest versions.
@@ -108,8 +130,8 @@ tasks:
     env:
       CARGO_BUILD_WARNINGS: deny
     cmds:
-      # COG_RANGE (eg: base..head) is set in CI to only check the PR's commits.
-      - cog check --ignore-merge-commits {{.COG_RANGE}}
+      # COMMIT_RANGE (eg: base..head) is set in CI to only check the PR's commits.
+      - convco check {{.COMMIT_RANGE}}
       - dprint check
       - cargo clippy
       - cargo doc --no-deps

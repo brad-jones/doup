@@ -38,6 +38,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/brotli-python-1.2.1-py314hcd2bdb6_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/bzip2-1.0.8-hda65f42_10.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/charset-normalizer-3.5.2-h1114479_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/linux-64/convco-0.7.2-hf473dc7_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/frozenlist-1.8.0-py314h2073b0b_1.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/icu-78.3-py310h44b86e0_2.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/jiter-0.18.0-py314h7e8cd81_0.conda
@@ -132,7 +133,6 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/urllib3-2.8.0-pyhd8ed1ab_0.conda
       - conda: https://prefix.dev/brads-forge/linux-64/bun-1.4.4-h81b34b9_4.conda
-      - conda: https://prefix.dev/brads-forge/linux-64/cocogitto-7.0.0-h81b34b9_2.conda
       - conda: https://prefix.dev/brads-forge/linux-64/dprint-0.64.3-h81b34b9_3.conda
       - conda: https://prefix.dev/brads-forge/linux-64/lefthook-2.2.2-h81b34b9_2.conda
       - conda: https://prefix.dev/brads-forge/linux-64/rustup-1.29.3-gnu_h5dd57f1_5.conda
@@ -144,6 +144,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/aiohttp-3.14.5-py314ha6eade7_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/brotli-python-1.2.1-py314hd574b5f_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/bzip2-1.0.8-h4777abc_10.conda
+      - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/convco-0.7.2-h355a90b_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/frozenlist-1.8.0-py314h71b8eed_1.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/jiter-0.18.0-py314h231d840_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/ld_impl_linux-aarch64-2.46.1-default_h1979696_103.conda
@@ -235,7 +236,6 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/urllib3-2.8.0-pyhd8ed1ab_0.conda
       - conda: https://prefix.dev/brads-forge/linux-aarch64/bun-1.4.4-he672143_4.conda
-      - conda: https://prefix.dev/brads-forge/linux-aarch64/cocogitto-7.0.0-he672143_2.conda
       - conda: https://prefix.dev/brads-forge/linux-aarch64/dprint-0.64.3-he672143_3.conda
       - conda: https://prefix.dev/brads-forge/linux-aarch64/lefthook-2.2.2-he672143_2.conda
       - conda: https://prefix.dev/brads-forge/linux-aarch64/rustup-1.29.3-gnu_h52e8667_5.conda
@@ -310,6 +310,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/brotli-python-1.2.1-py314h21a1a37_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/bzip2-1.0.8-h374f1ed_10.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/charset-normalizer-3.5.2-hd77389f_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-64/convco-0.7.2-h0e784e9_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/frozenlist-1.8.0-py314h9ec7dfd_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/icu-78.3-py313hbf1d544_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/jiter-0.18.0-py314hecac465_0.conda
@@ -338,7 +339,6 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zstd-1.5.7-hbc1a06c_7.conda
       - conda: https://prefix.dev/brads-forge/noarch/apm-0.35.1-pyh39481bf_2.conda
       - conda: https://prefix.dev/brads-forge/osx-64/bun-1.4.4-he0f4bc8_4.conda
-      - conda: https://prefix.dev/brads-forge/osx-64/cocogitto-7.0.0-he0f4bc8_2.conda
       - conda: https://prefix.dev/brads-forge/osx-64/dprint-0.64.3-he0f4bc8_3.conda
       - conda: https://prefix.dev/brads-forge/osx-64/lefthook-2.2.2-he0f4bc8_2.conda
       - conda: https://prefix.dev/brads-forge/osx-64/rustup-1.29.3-he0f4bc8_5.conda
@@ -409,6 +409,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/aiohttp-3.14.5-py314hae45268_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/brotli-python-1.2.1-py314hee34562_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/bzip2-1.0.8-h4e30115_10.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/convco-0.7.2-h9d417a0_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/frozenlist-1.8.0-py314h5f4308d_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/icu-78.3-py310h579977c_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/jiter-0.18.0-py314h50bbb68_0.conda
@@ -437,7 +438,6 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.5.7-hf451053_7.conda
       - conda: https://prefix.dev/brads-forge/noarch/apm-0.35.1-pyh39481bf_2.conda
       - conda: https://prefix.dev/brads-forge/osx-arm64/bun-1.4.4-he8ea13f_4.conda
-      - conda: https://prefix.dev/brads-forge/osx-arm64/cocogitto-7.0.0-he8ea13f_2.conda
       - conda: https://prefix.dev/brads-forge/osx-arm64/dprint-0.64.3-he8ea13f_3.conda
       - conda: https://prefix.dev/brads-forge/osx-arm64/lefthook-2.2.2-he8ea13f_2.conda
       - conda: https://prefix.dev/brads-forge/osx-arm64/rustup-1.29.3-he8ea13f_5.conda
@@ -512,6 +512,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/brotli-python-1.2.1-py314h85cf176_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/bzip2-1.0.8-h0ad9c76_10.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/charset-normalizer-3.5.2-h308a848_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/convco-0.7.2-he94b42d_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/frozenlist-1.8.0-py314he6b43c3_1.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/jiter-0.18.0-py314h9f07db2_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/libexpat-2.9.0-hac47afa_0.conda
@@ -541,7 +542,6 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda
       - conda: https://prefix.dev/brads-forge/noarch/apm-0.35.1-pyh39481bf_2.conda
       - conda: https://prefix.dev/brads-forge/win-64/bun-1.4.4-h3c70cbc_4.conda
-      - conda: https://prefix.dev/brads-forge/win-64/cocogitto-7.0.0-h3c70cbc_2.conda
       - conda: https://prefix.dev/brads-forge/win-64/dprint-0.64.3-h3c70cbc_3.conda
       - conda: https://prefix.dev/brads-forge/win-64/lefthook-2.2.2-h3c70cbc_2.conda
       - conda: https://prefix.dev/brads-forge/win-64/rustup-1.29.3-h3c70cbc_5.conda
@@ -628,6 +628,20 @@ packages:
   run_exports: {}
   size: 217200
   timestamp: 1790766086110
+- conda: https://conda.anaconda.org/conda-forge/linux-64/convco-0.7.2-hf473dc7_0.conda
+  sha256: e6b3e61618a1fc545dd2c8401606fbb620aee978b63bcede7a0b8d3baa64b634
+  md5: 5eda3dff1eb4b60c67b9824be8eca5a2
+  depends:
+  - __glibc >=2.17,<3.0.a0
+  - libgcc >=15
+  - libstdcxx >=15
+  constrains:
+  - __glibc >=2.17
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 2223315
+  timestamp: 1788476949738
 - conda: https://conda.anaconda.org/conda-forge/linux-64/frozenlist-1.8.0-py314h2073b0b_1.conda
   sha256: a6183e2e131803e4fe94a9150d635e331d5caea5d3c547774b1535802b627e3f
   md5: 37c0fb0d2e9836855aee9bb96cbee4d2
@@ -1114,6 +1128,19 @@ packages:
     - bzip2 >=1.0.8,<2.0a0
   size: 194694
   timestamp: 1785906301397
+- conda: https://conda.anaconda.org/conda-forge/linux-aarch64/convco-0.7.2-h355a90b_0.conda
+  sha256: c3626c24c7519e0233075ae1082a55b7b16d1e91171a823c11f122be18bf5866
+  md5: bc8fb4f1f107ba21c570a67a62bfbec0
+  depends:
+  - libstdcxx >=15
+  - libgcc >=15
+  constrains:
+  - __glibc >=2.17
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 2209325
+  timestamp: 1788477778193
 - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/frozenlist-1.8.0-py314h71b8eed_1.conda
   sha256: 29f655e590d259cccbe352c555ac66397b52ec0dc62354b5eb6b5aa765395acc
   md5: 75d281aeee7cb95833a899157d352cd2
@@ -2429,6 +2456,19 @@ packages:
   run_exports: {}
   size: 191387
   timestamp: 1790766173038
+- conda: https://conda.anaconda.org/conda-forge/osx-64/convco-0.7.2-h0e784e9_0.conda
+  sha256: e94dad69edf65f7c19fa51342a1846bebd2614b99088f326e82cb0005c0bddc0
+  md5: 3440d3d799e04da53fa04e439e1b3b7f
+  depends:
+  - libcxx >=21
+  - __osx >=11.0
+  constrains:
+  - __osx >=11.0
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 2142042
+  timestamp: 1788477107074
 - conda: https://conda.anaconda.org/conda-forge/osx-64/frozenlist-1.8.0-py314h9ec7dfd_1.conda
   sha256: b202f943abdfdda86f117f3eddd71a0473ff4361393a8235d8fc014bebdf05b2
   md5: 232f75ab25f0c4f915e236611e81e28c
@@ -2818,6 +2858,19 @@ packages:
     - bzip2 >=1.0.8,<2.0a0
   size: 124965
   timestamp: 1785906749812
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/convco-0.7.2-h9d417a0_0.conda
+  sha256: 5429b86eeed9423dbdb4e7d75759b9b1863b0fabc5170baff9c2594bf8894efa
+  md5: d69bb76fde0e309735258eac422ea9dd
+  depends:
+  - __osx >=11.0
+  - libcxx >=21
+  constrains:
+  - __osx >=11.0
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 1959198
+  timestamp: 1788477075359
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/frozenlist-1.8.0-py314h5f4308d_1.conda
   sha256: 331e699a4a7ebcebbf2223ee0f7c6c8b55e794f250d2bde805e0649f430f1866
   md5: 0f4b165ea31372eb84f6853f5238cb92
@@ -3229,6 +3282,18 @@ packages:
   run_exports: {}
   size: 174725
   timestamp: 1790766070886
+- conda: https://conda.anaconda.org/conda-forge/win-64/convco-0.7.2-he94b42d_0.conda
+  sha256: fc341264e76e3493899ed81cc643cf18ac2aa25b350366a98b892fefbff3eb9e
+  md5: 3b825fe5bc3abdf0bd0d494aa052a01b
+  depends:
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35208
+  - ucrt >=10.0.20348.0
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 2428576
+  timestamp: 1788476958217
 - conda: https://conda.anaconda.org/conda-forge/win-64/frozenlist-1.8.0-py314he6b43c3_1.conda
   sha256: 0b4197b0b5bff660efad74a95dd54cf4b4b3291ed0a0e1902211613ef8bf6395
   md5: dc25a238b24a0d7fa699591db4918913
@@ -3625,13 +3690,6 @@ packages:
   run_exports: {}
   size: 44850420
   timestamp: 1793426524567
-- conda: https://prefix.dev/brads-forge/linux-64/cocogitto-7.0.0-h81b34b9_2.conda
-  sha256: 655817874d6f83db50bd4ca60f0127f792128deb3c97404035b1751871fa1e59
-  md5: 64f73ed4a83d54f435039540c7c8f5dc
-  license: MIT
-  run_exports: {}
-  size: 3154632
-  timestamp: 1772686964029
 - conda: https://prefix.dev/brads-forge/linux-64/dprint-0.64.3-h81b34b9_3.conda
   sha256: 4eda0dbe225c7a9e676aa8357e5d904fc7427ca8c0e5fcb99eea91dad180ee72
   md5: 8d5a7a828bf96f10550fc4d8b28809c5
@@ -3676,13 +3734,6 @@ packages:
   run_exports: {}
   size: 44910921
   timestamp: 1793426545382
-- conda: https://prefix.dev/brads-forge/linux-aarch64/cocogitto-7.0.0-he672143_2.conda
-  sha256: 72dc954b925ec9f218e94eb284712e477a5f680075e4fe889da67fbdc41be58c
-  md5: aa494c84c69c59c21c37b7501780d230
-  license: MIT
-  run_exports: {}
-  size: 2950703
-  timestamp: 1772686973290
 - conda: https://prefix.dev/brads-forge/linux-aarch64/dprint-0.64.3-he672143_3.conda
   sha256: c4a55db178c1a77b9437dd83552c03dd4db54e8ea81e4219ed7f08f16577bb67
   md5: 82f2d3b885a35a2b78cb4457066f88d1
@@ -3754,13 +3805,6 @@ packages:
   run_exports: {}
   size: 36225134
   timestamp: 1793426527512
-- conda: https://prefix.dev/brads-forge/osx-64/cocogitto-7.0.0-he0f4bc8_2.conda
-  sha256: 5cff0e3860d8bf02a6abc44f8ab01650aa1d26c3b86f329d14e39c943041b375
-  md5: c3422124c032714d79e56a285d002e5b
-  license: MIT
-  run_exports: {}
-  size: 2826981
-  timestamp: 1772686811731
 - conda: https://prefix.dev/brads-forge/osx-64/dprint-0.64.3-he0f4bc8_3.conda
   sha256: b309d1a26fba423e091f0c255c5d885f55b5b3f16ad983676d6bfef87cbc3505
   md5: 873ac6911166bc4ce50177ca24e6203c
@@ -3803,13 +3847,6 @@ packages:
   run_exports: {}
   size: 33829545
   timestamp: 1793426504359
-- conda: https://prefix.dev/brads-forge/osx-arm64/cocogitto-7.0.0-he8ea13f_2.conda
-  sha256: fe46dc1cf4c573f0da080fd3b6fedb1717ffc4f15493df4511b9d36847fb8076
-  md5: 47fd4dd2974f3c618bc18115b8b56b8c
-  license: MIT
-  run_exports: {}
-  size: 2661881
-  timestamp: 1772686800246
 - conda: https://prefix.dev/brads-forge/osx-arm64/dprint-0.64.3-he8ea13f_3.conda
   sha256: 25748afe8e9aaeae54334b98b6e5d360c908f5504ba50b060b3183c5b581ef01
   md5: c0d73c49572afc324bb1e5ee271131ee
@@ -3852,13 +3889,6 @@ packages:
   run_exports: {}
   size: 48032947
   timestamp: 1793426550935
-- conda: https://prefix.dev/brads-forge/win-64/cocogitto-7.0.0-h3c70cbc_2.conda
-  sha256: 92b4e8a352628ff04ff277544b4ec06885f9948442584ce84bc462ebda86a6da
-  md5: b26a94c8a3f469cd5481d620ebf6ff81
-  license: MIT
-  run_exports: {}
-  size: 2930608
-  timestamp: 1772686802880
 - conda: https://prefix.dev/brads-forge/win-64/dprint-0.64.3-h3c70cbc_3.conda
   sha256: 1d7e8d8ee53a115b5d2d0dbb1ef837d7ceb9f39e2b0de1cdb98a7136251b0cbf
   md5: 125469854cb79b918ee94961fa76cbf6

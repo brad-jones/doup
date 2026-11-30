@@ -12,6 +12,9 @@ on:
   #   branches:
   #     - master
 
+env:
+  CI: true
+
 jobs:
   build:
     runs-on: avrea-ubuntu-26.04-4-vcpu
