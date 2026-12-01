@@ -194,45 +194,46 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
-      - name: 🔢 Bumping from ${{ needs.versions.outputs.current }} to ${{ needs.versions.outputs.next }}
-        env:
-          VERSION: ${{ needs.versions.outputs.next }}
-        # NB: bump:version gets run here again because the earlier invocation was
-        # never committed to the repo, it was only done to ensure the built binaries
-        # ended up with the next version number compiled into them.
-        run: |
-          task bump:version
-          convco changelog -u ${{ needs.versions.outputs.next }} -o CHANGELOG.md
-          git config --global user.name github-actions[bot]
-          git config --global user.email github-actions[bot]@users.noreply.github.com
-          git add -A
-          git commit -m "chore(release): ${{ needs.versions.outputs.next }}"
-          git tag "${{ needs.versions.outputs.next }}"
-          git push && git push --tags
+      #- name: 🔢 Bumping from ${{ needs.versions.outputs.current }} to ${{ needs.versions.outputs.next }}
+      #  env:
+      #    VERSION: ${{ needs.versions.outputs.next }}
+      #  # NB: bump:version gets run here again because the earlier invocation was
+      #  # never committed to the repo, it was only done to ensure the built binaries
+      #  # ended up with the next version number compiled into them.
+      #  run: |
+      #    task bump:version
+      #    convco changelog -u ${{ needs.versions.outputs.next }} -o CHANGELOG.md
+      #    git config --global user.name github-actions[bot]
+      #    git config --global user.email github-actions[bot]@users.noreply.github.com
+      #    git add -A
+      #    git commit -m "chore(release): ${{ needs.versions.outputs.next }}"
+      #    git tag "${{ needs.versions.outputs.next }}"
+      #    git push && git push --tags
 
       - name: ⬇️ Download Built Artifacts
         uses: actions/download-artifact@v8
         with:
           path: artifacts
 
-      - name: 🏷️ Upload Attestations
-        uses: actions/attest@v4
-        with:
-          subject-path: artifacts/**/*
+      #- name: 🏷️ Upload Attestations
+      #  uses: actions/attest@v4
+      #  with:
+      #    subject-path: artifacts/**/*
 
       - name: ⬆️ Publish WASM Modules to ghcr.io
         run: |
+          tree ./artifacts
           mkdir -p ./target/wasm32-wasip3
           mv ./artifacts/plugins ./target/wasm32-wasip3/release
           mv ./artifacts/wit/doup-plugin.wasm ./target/doup-plugin.wasm
-          task wkg:publish wkg:publish:plugins
+          tree ./target
 
-      - name: 🚀 Create Github Release
-        run: |
-          mkdir -p ./publish
-          mv ./artifacts/x86_64-unknown-linux-gnu/doup ./publish/doup_x86_64-unknown-linux-gnu
-          mv ./artifacts/x86_64-unknown-linux-musl/doup ./publish/doup_x86_64-unknown-linux-musl
-          mv ./artifacts/aarch64-unknown-linux-gnu/doup ./publish/doup_aarch64-unknown-linux-gnu
-          mv ./artifacts/aarch64-unknown-linux-musl/doup ./publish/doup_aarch64-unknown-linux-musl
-          gzip ./publish/*
-          gh release create ${{ needs.versions.outputs.next }} --notes "$(convco changelog -m 1)" ./publish/*
+      #- name: 🚀 Create Github Release
+      #  run: |
+      #    mkdir -p ./publish
+      #    mv ./artifacts/x86_64-unknown-linux-gnu/doup ./publish/doup_x86_64-unknown-linux-gnu
+      #    mv ./artifacts/x86_64-unknown-linux-musl/doup ./publish/doup_x86_64-unknown-linux-musl
+      #    mv ./artifacts/aarch64-unknown-linux-gnu/doup ./publish/doup_aarch64-unknown-linux-gnu
+      #    mv ./artifacts/aarch64-unknown-linux-musl/doup ./publish/doup_aarch64-unknown-linux-musl
+      #    gzip ./publish/*
+      #    gh release create ${{ needs.versions.outputs.next }} --notes "$(convco changelog -m 1)" ./publish/*
