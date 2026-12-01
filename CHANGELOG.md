@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### [v0.1.1](https://github.com/brad-jones/doup/compare/v0.1.0...1f349406a05d1ee4741b24bde0f781bfa264fcd9) (2026-12-01)
+
+#### Fixed
+
+* really just want see what happens on the next release
+([1f34940](https://github.com/brad-jones/doup/commit/1f349406a05d1ee4741b24bde0f781bfa264fcd9))
+
 ## v0.1.0 (2026-12-01)
 
 ### Added
@@ -23,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+* **release:** 0.1.0
+([94d9772](https://github.com/brad-jones/doup/commit/94d97729ad8634492dfb864a334dfa5f535dbb29))
 * need to prefix the gh release cmd too
 ([890f5a8](https://github.com/brad-jones/doup/commit/890f5a82b686ef59393842251de229a6e01fc1c8))
 * I think convco expects the tag to be prefixed with a v
