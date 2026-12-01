@@ -66,6 +66,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       RUSTC_WRAPPER: sccache
+      TARGET: ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
@@ -124,14 +125,11 @@ jobs:
       - name: 🧪 Run Integration Tests
         run: task test:integration
         env:
-          TARGET: ${{ matrix.target }}
           DOUP_TEST_SSH_URL: ${{ vars.DOUP_TEST_SSH_URL }}
           DOUP_TEST_SSH_KEY: ${{ secrets.DOUP_TEST_SSH_KEY }}
 
       - name: 🏗️ Build CLI
         run: task build:cli
-        env:
-          TARGET: ${{ matrix.target }}
 
       - name: 🧪 Smoke Test Binary
         run: ./target/${{ matrix.target }}/release/doup${{ matrix.exeSuffix }} --help
