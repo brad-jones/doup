@@ -11,6 +11,8 @@ import { publishPlugin } from "./publish-plugin";
 export async function release(token: string, registry: string, version: string) {
   if (!Bun.env["CI"]) throw new Error("This assumes it is running inside the GHA pipeline.");
 
+  const releaseNotes = await $`convco changelog -m 1 -u ${version}`.text();
+
   // Bump the version numbers in the various manifests, generate a changelog, commit & push
   await bumpVersion(version);
   await $`convco changelog -u ${version} -o CHANGELOG.md`;
@@ -50,7 +52,6 @@ export async function release(token: string, registry: string, version: string) 
   await $`tree ./release`;
 
   console.log("publishing gh release");
-  const releaseNotes = await $`convco changelog -m 1 -u ${version}`.text();
   await $`gh release create v${version} --notes ${releaseNotes} ./release/*`;
 }
 
