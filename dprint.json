@@ -12,6 +12,10 @@
   },
   "yaml": {
   },
+  "typescript": {
+    "deno": true,
+    "lineWidth": 120,
+  },
   "exec": {
     "cwd": "${configDir}",
     "commands": [{
@@ -37,9 +41,10 @@
   ],
   "plugins": [
     "npm:@dprint/json@0.26.0",
-    "npm:@dprint/markdown@0.29.0",
     "npm:@dprint/toml@0.10.0",
+    "npm:@dprint/markdown@0.29.0",
     "npm:dprint-plugin-yaml@0.6.0",
+    "npm:@dprint/typescript@0.101.0",
     "npm:@dprint/exec@0.9.0/plugin.json@d4f708dc00798b51013ca4e7c26a86656bfb31e7255cdcde28a487f86813e34d"
   ]
 }

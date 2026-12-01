@@ -29,3 +29,35 @@ bun scripts/<script-name>.ts
 This is a monorepo and may have multiple `projects/` directories. Each with their own Taskfile. Scripts that are shared
 across the entire repo should be placed in the top-level `scripts/` directory. Scripts that are specific to a project
 should be placed in the `scripts/` directory of that project.
+
+##### Writing Scripts with Crust
+
+Scripts that accept input from the command line are built with [Crust](https://crustjs.com) (`@crustjs/core` +
+`@crustjs/extensions`). Full docs: <https://crustjs.com/llms.txt>. `scripts/bump-version.ts` is the reference example of
+what a good script looks like.
+
+- Create the CLI with `new Crust(import.meta.file, { description })` and finish with `.execute()`.
+- Always add `.extend(help(), schema())` from `@crustjs/extensions` so every script has `--help` and a machine-readable
+  description for agents.
+- Declare inputs with `.args({...})` (positional) and `.flags({...})` (named). Validate and convert values with a
+  [Zod](https://zod.dev) schema (`schema: z.string().transform(...)`) and give each input a `description`.
+- Put the work in `.action(async ({ args, flags }) => { ... })`. Throw an `Error` on failure rather than calling
+  `process.exit`; Crust's error boundary reports it.
+- Use `Bun.file`, `Bun.write` and `` $`...` `` from `bun` for IO and shelling out, and `import.meta.dir` to resolve
+  paths relative to the script.
+- Keep scripts linear and readable, with short comments that mark each logical step.
+
+```ts
+#!/usr/bin/env bun
+import { z } from "zod";
+import { Crust } from "@crustjs/core";
+import { help, schema } from "@crustjs/extensions";
+
+await new Crust(import.meta.file, { description: "Does a thing." })
+  .extend(help(), schema())
+  .args({ name: "target", description: "What to act on.", schema: z.string() })
+  .action(async ({ args: { target } }) => {
+    console.log(`Acting on ${target}`);
+  })
+  .execute();
+```

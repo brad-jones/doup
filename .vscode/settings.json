@@ -22,6 +22,9 @@
   "[rust]": {
     "editor.defaultFormatter": "dprint.dprint"
   },
+  "[typescript]": {
+    "editor.defaultFormatter": "dprint.dprint"
+  },
   "files.associations": {
     "*.gitmsgtpl": "git-commit"
   },

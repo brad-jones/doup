@@ -88,6 +88,13 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
+      # Ensure that all artifacts that we build now have the next version number,
+      # even if we decide not to release, at least we do not have to build again.
+      - name: 🔢 Bumping from ${{ needs.versions.outputs.current }} to ${{ needs.versions.outputs.next }}
+        run: task bump:version
+        env:
+          VERSION: ${{ needs.versions.outputs.next }}
+
       - name: 🧰 Install musl-tools
         if: endsWith(matrix.target, '-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -113,13 +120,6 @@ jobs:
           path: ${{ github.workspace }}/.sccache
           key: sccache-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: sccache-${{ matrix.target }}-
-
-      # Ensure that all artifacts that we build now have the next version number,
-      # even if we decide not to release, at least we do not have to build again.
-      - name: 🔢 Bumping from ${{ needs.versions.outputs.current }} to ${{ needs.versions.outputs.next }}
-        run: task bump:version
-        env:
-          VERSION: ${{ needs.versions.outputs.next }}
 
       - name: 🧪 Run Integration Tests
         run: task test:integration
@@ -189,9 +189,12 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
-      - name: Bumping from ${{ needs.versions.outputs.current }} to ${{ needs.versions.outputs.next }}
+      - name: 🔢 Bumping from ${{ needs.versions.outputs.current }} to ${{ needs.versions.outputs.next }}
         env:
           VERSION: ${{ needs.versions.outputs.next }}
+        # NB: bump:version gets run here again because the earlier invocation was
+        # never committed to the repo, it was only done to ensure the built binaries
+        # ended up with the next version number compiled into them.
         run: |
           task bump:version
           convco changelog -u ${{ needs.versions.outputs.next }} -o CHANGELOG.md
