@@ -51,7 +51,7 @@ export async function release(token: string, registry: string, version: string) 
 
   console.log("publishing gh release");
   const releaseNotes = await $`convco changelog -m 1 -u ${version}`.text();
-  await $`gh release create ${version} --notes ${releaseNotes} ./release/*`;
+  await $`gh release create v${version} --notes ${releaseNotes} ./release/*`;
 }
 
 if (import.meta.main) {
