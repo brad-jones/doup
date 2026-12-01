@@ -5,6 +5,7 @@ version: 3
 dotenv: [".env"]
 set: [pipefail]
 shopt: [globstar]
+run: when_changed
 
 tasks:
   init:
@@ -35,10 +36,8 @@ tasks:
       - .git/initialized
     cmds:
       - git config pull.rebase true
-      - '{{if not .CI}}git config core.editor "code --wait"{{end}}'
-      - '{{if not .CI}}git config commit.template "$PWD/.gitmsgtpl"{{end}}'
-      - "{{if .CI}}git config --global user.name github-actions[bot]{{end}}"
-      - "{{if .CI}}git config --global user.email github-actions[bot]@users.noreply.github.com{{end}}"
+      - git config core.editor "code --wait
+      - git config commit.template "$PWD/.gitmsgtpl"
       - echo "1" > .git/initialized
 
   init:lefthook:
@@ -78,21 +77,6 @@ tasks:
       - rustup install --no-self-update
       - if: '[ -n "$TARGET" ]'
         cmd: rustup target add {{.TARGET}}
-
-  bump:version:
-    desc: Bumps all workspace packages (including the WIT contract) to the given version number, typically generated with convco.
-    summary: |
-      We release all artifacts from this monorepo under a single version number.
-      Not only does this keep things simple but it also makes it very easy to
-      determine if your plugins are compatible with the host doup CLI.
-    deps:
-      - init:bun
-      - init:rustup
-    requires:
-      vars:
-        - VERSION
-    cmds:
-      - bun {{.TASKFILE_DIR}}/scripts/bump-version.ts {{.VERSION}}
 
   update:
     desc: Interactively updates our dependencies to their latest versions.
@@ -150,12 +134,12 @@ tasks:
     cmds:
       - cargo test --workspace --test '*' {{if .TARGET}}--target {{.TARGET}}{{end}}
 
-  run:cli:
-    desc: Runs the cli using `cargo run`.
-    deps:
-      - init:rustup
+  build:
+    desc: Build doup, the wit contract & it's plugins
     cmds:
-      - cargo run -p doup-cli -- {{.CLI_ARGS}}
+      - task: build:cli
+      - task: build:wit
+      - task: build:plugins
 
   build:cli:
     desc: Builds the doup CLI project for a given target
@@ -164,19 +148,34 @@ tasks:
     cmds:
       - cargo build -p doup-cli --release {{if .TARGET}}--target {{.TARGET}}{{end}}
 
+  build:wit:
+    desc: Builds the doup plugin WIT package into a wasm file.
+    summary: |
+      see: <https://github.com/bytecodealliance/wasm-pkg-tools>
+      also: <https://component-model.bytecodealliance.org/composing-and-distributing/distributing.html>
+    dir: "{{.TASKFILE_DIR}}/projects/plugins/wit"
+    env:
+      WKG_CONFIG_FILE: "{{.TASKFILE_DIR}}/wasm-pkg.toml"
+    sources:
+      - ./plugin.wit
+      - ./wkg.lock
+      - ./wkg.toml
+    generates:
+      - "{{.TASKFILE_DIR}}/target/doup-plugin.wasm"
+    cmds:
+      - wkg build --wit-dir . -o {{.TASKFILE_DIR}}/target/doup-plugin.wasm
+
   build:plugins:
-    desc: Builds the doup WASM plugins
+    desc: Builds the official doup WASM plugins
     deps:
       - init:rustup
     cmds:
-      - cargo build -p doup-ecosystem-plugin-cargo --release --target wasm32-wasip3
-      - cargo build -p doup-platform-plugin-github --release --target wasm32-wasip3
+      - bun {{.TASKFILE_DIR}}/scripts/build-plugins.ts
 
   run:update:
     desc: Runs a freshly built doup against freshly built plugins against this repo in local mode.
     deps:
-      - build:cli
-      - build:plugins
+      - build
     env:
       GITHUB_TOKEN:
         sh: gh auth token -u brad-jones
@@ -185,52 +184,27 @@ tasks:
     cmds:
       - ./target/release/doup{{if eq OS "windows"}}.exe{{end}} update --local {{.CLI_ARGS}}
 
-  wkg:
-    desc: Runs the wkg tool against the config file at the root of this repo.
+  bump:version:
+    desc: Bumps all workspace packages (including the WIT contract) to the given version number, typically generated with convco.
     summary: |
-      Typical usage: task wkg -- get namespace:package@version
-
-      see: <https://github.com/bytecodealliance/wasm-pkg-tools>
-      also: <https://component-model.bytecodealliance.org/composing-and-distributing/distributing.html>
-    env:
-      WKG_CONFIG_FILE: "{{.TASKFILE_DIR}}/wasm-pkg.toml"
+      We release all artifacts from this monorepo under a single version number.
+      Not only does this keep things simple but it also makes it very easy to
+      determine if your plugins are compatible with the host doup CLI.
+    deps:
+      - init:bun
+      - init:rustup
+    requires:
+      vars:
+        - VERSION
     cmds:
-      - wkg {{.CLI_ARGS}}
+      - bun {{.TASKFILE_DIR}}/scripts/bump-version.ts {{.VERSION}}
 
-  wkg:build:
-    desc: Builds the doup plugin WIT package into a wasm file.
-    dir: "{{.TASKFILE_DIR}}/projects/plugins/wit"
-    env:
-      WKG_CONFIG_FILE: "{{.TASKFILE_DIR}}/wasm-pkg.toml"
+  release:
+    desc: Performs the final release of doup, publishing all artifacts.
+    deps:
+      - init:bun
+    requires:
+      vars:
+        - VERSION
     cmds:
-      - wkg build --wit-dir . -o {{.TASKFILE_DIR}}/target/doup-plugin.wasm
-    sources:
-      - ./plugin.wit
-      - ./wkg.lock
-      - ./wkg.toml
-    generates:
-      - "{{.TASKFILE_DIR}}/target/doup-plugin.wasm"
-
-  wkg:publish:
-    desc: Publishes the doup plugin WIT package to ghcr.io/brad-jones/doup/plugin.
-    dir: "{{.TASKFILE_DIR}}/projects/plugins/wit"
-    env:
-      WKG_CONFIG_FILE: "{{.TASKFILE_DIR}}/wasm-pkg.toml"
-      WKG_REGISTRY_GHCR_IO_AUTH_BEARER:
-        sh: if [ -n "$GITHUB_TOKEN" ]; then printf %s "$GITHUB_TOKEN"; else gh auth token -u brad-jones; fi | base64 -w0
-    cmds:
-      - task: wkg:build
-        if: '[ "$CI" != "true" ]'
-      - wkg publish {{.TASKFILE_DIR}}/target/doup-plugin.wasm
-    sources:
-      - "{{.TASKFILE_DIR}}/target/doup-plugin.wasm"
-
-  wkg:publish:plugins:
-    desc: Publishes the built doup WASM plugins to ghcr.io/brad-jones/doup.
-    summary: |
-      Needs a token with `write:packages`, taken from GITHUB_TOKEN or `gh auth token -u brad-jones`.
-      Pass `--dry-run` to only print what would be published: task wkg:publish:plugins -- --dry-run
-    cmds:
-      - task: build:plugins
-        if: '[ "$CI" != "true" ]'
-      - bun scripts/wkg-publish-plugins.ts {{.CLI_ARGS}}
+      - bun {{.TASKFILE_DIR}}/scripts/release.ts {{.VERSION}}

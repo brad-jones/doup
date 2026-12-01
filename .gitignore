@@ -12,6 +12,10 @@ target/
 # node/bun
 node_modules/
 
+# Ignore artifacts in GHA pipeline
+artifacts/
+release/
+
 # APM dependencies
 # NB: Despite the guidance from the APM documentation, we are going to ignore
 # the generated output from APM, instead we have setup hooks to automatically

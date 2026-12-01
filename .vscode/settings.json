@@ -25,6 +25,9 @@
   "[typescript]": {
     "editor.defaultFormatter": "dprint.dprint"
   },
+  "editor.codeActionsOnSave": {
+    "source.organizeImports": "explicit"
+  },
   "files.associations": {
     "*.gitmsgtpl": "git-commit"
   },
