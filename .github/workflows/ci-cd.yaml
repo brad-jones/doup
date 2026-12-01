@@ -170,6 +170,7 @@ jobs:
     runs-on: avrea-ubuntu-26.04-4-vcpu
     permissions:
       contents: write
+      packages: write
       id-token: write
       attestations: write
       artifact-metadata: write
