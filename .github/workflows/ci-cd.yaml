@@ -29,11 +29,17 @@ jobs:
 
       - name: Get Current Version
         id: current
-        run: echo "version=$(convco version)" >> "$GITHUB_OUTPUT"
+        run: |
+          version="$(convco version)"
+          echo "Current version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Get Next Version
         id: next
-        run: echo "version=$(convco version --bump)" >> "$GITHUB_OUTPUT"
+        run: |
+          version="$(convco version --bump)"
+          echo "Next version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   checks:
     runs-on: avrea-ubuntu-26.04-4-vcpu
