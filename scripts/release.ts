@@ -18,7 +18,7 @@ export async function release(token: string, registry: string, version: string) 
   await $`git config --global user.email github-actions[bot]@users.noreply.github.com`;
   await $`git add -A`;
   await $`git commit -m "chore(release): ${version}"`;
-  await $`git tag ${version}`;
+  await $`git tag v${version}`;
   await $`git push`;
   await $`git push --tags`;
 

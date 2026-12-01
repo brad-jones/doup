@@ -28,9 +28,15 @@ export async function publishPlugin(token: string, registry: string, pluginPath:
   if (description) annotations.push(["org.opencontainers.image.description", description]);
 
   const annotationArgs = annotations.flatMap(([key, value]) => ["--annotation", `${key}=${value}`]);
+  const args = ["wkg", "oci", "push", ...annotationArgs, reference, pluginPath];
+  console.log(args.join(""));
 
-  const proc = Bun.spawn(["wkg", "oci", "push", ...annotationArgs, reference, pluginPath], {
-    env: { ...process.env, WKG_OCI_USERNAME: "doup", WKG_OCI_PASSWORD: token },
+  const proc = Bun.spawn(args, {
+    env: {
+      ...process.env,
+      WKG_OCI_USERNAME: "doup",
+      WKG_OCI_PASSWORD: token,
+    },
   });
 
   if ((await proc.exited) !== 0) process.exit(1);
