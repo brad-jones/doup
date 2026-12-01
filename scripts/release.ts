@@ -30,19 +30,27 @@ export async function release(token: string, registry: string, version: string) 
     });
 
   // Publish the Plugins
-  for await (const pluginPath of new Glob(path.join(import.meta.dir, "../artifacts/plugins")).scan()) {
+  for await (const pluginPath of new Glob(path.join(import.meta.dir, "../artifacts/plugins/*.wasm")).scan()) {
     await publishPlugin(token, registry, pluginPath, version);
   }
 
   // Publish the Github Release
+  console.log("preparing gh release artifacts");
   await $`mkdir -p ./release`;
   for await (const src of new Glob(path.join(import.meta.dir, "../artifacts/*/doup")).scan()) {
     const parts = src.split("/");
     const triple = parts[parts.length - 2];
     await $`mv ${src} ./release/doup_${triple}`;
   }
+
+  console.log("gzipping gh release artifacts");
   await $`gzip ./release/*`;
-  const releaseNotes = (await $`convco changelog -m 1`).text();
+
+  // provide a final view of what is about to be published
+  await $`tree ./release`;
+
+  console.log("publishing gh release");
+  const releaseNotes = await $`convco changelog -m 1 -u ${version}`.text();
   await $`gh release create ${version} --notes ${releaseNotes} ./release/*`;
 }
 
