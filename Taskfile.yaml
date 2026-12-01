@@ -214,13 +214,16 @@ tasks:
   wkg:publish:
     desc: Publishes the doup plugin WIT package to ghcr.io/brad-jones/doup/plugin.
     deps:
-      - wkg:build
+      - if: '[ -z "$CI" ]'
+        task: wkg:build
     dir: "{{.TASKFILE_DIR}}/projects/plugins/wit"
     env:
       WKG_CONFIG_FILE: "{{.TASKFILE_DIR}}/wasm-pkg.toml"
       WKG_REGISTRY_GHCR_IO_AUTH_BEARER:
         sh: printf %s "${GITHUB_TOKEN:-$(gh auth token -u brad-jones)}" | base64 -w0
     cmds:
+      - 'echo "GITHUB_TOKEN: $GITHUB_TOKEN"'
+      - 'echo "WKG_REGISTRY_GHCR_IO_AUTH_BEARER: $WKG_REGISTRY_GHCR_IO_AUTH_BEARER"'
       - wkg publish {{.TASKFILE_DIR}}/target/doup-plugin.wasm
     sources:
       - "{{.TASKFILE_DIR}}/target/doup-plugin.wasm"
@@ -231,6 +234,7 @@ tasks:
       Needs a token with `write:packages`, taken from GITHUB_TOKEN or `gh auth token -u brad-jones`.
       Pass `--dry-run` to only print what would be published: task wkg:publish:plugins -- --dry-run
     deps:
-      - build:plugins
+      - if: '[ -z "$CI" ]'
+        task: build:plugins
     cmds:
       - bun scripts/wkg-publish-plugins.ts {{.CLI_ARGS}}

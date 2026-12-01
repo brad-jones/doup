@@ -200,7 +200,8 @@ jobs:
           git config --global user.email github-actions[bot]@users.noreply.github.com
           git add -A
           git commit -m "chore(release): ${{ needs.versions.outputs.next }}"
-          git push --tags
+          git tag "${{ needs.versions.outputs.next }}"
+          git push && git push --tags
 
       - name: ⬇️ Download Built Artifacts
         uses: actions/download-artifact@v8
