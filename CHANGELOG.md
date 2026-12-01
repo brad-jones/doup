@@ -5,12 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-### [v0.1.1](https://github.com/brad-jones/doup/compare/v0.1.0...1f349406a05d1ee4741b24bde0f781bfa264fcd9) (2026-12-01)
+### [v0.1.2](https://github.com/brad-jones/doup/compare/v0.1.1...8d818cff02ac4c84cec299137399f35353ffcc6c) (2026-12-01)
+
+#### Fixed
+
+* what happens if we generate the gh notes before the claude release commit
+([8d818cf](https://github.com/brad-jones/doup/commit/8d818cff02ac4c84cec299137399f35353ffcc6c))
+
+### [v0.1.1](https://github.com/brad-jones/doup/compare/v0.1.0...v0.1.1) (2026-12-01)
 
 #### Fixed
 
 * really just want see what happens on the next release
 ([1f34940](https://github.com/brad-jones/doup/commit/1f349406a05d1ee4741b24bde0f781bfa264fcd9))
+
+#### Changed
+
+* **release:** 0.1.1
+([ba0819b](https://github.com/brad-jones/doup/commit/ba0819b120b6501400d5da1ef9677785352d5b4c))
 
 ## v0.1.0 (2026-12-01)
 
