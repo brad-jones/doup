@@ -87,6 +87,7 @@ tasks:
       determine if your plugins are compatible with the host doup CLI.
     deps:
       - init:bun
+      - init:rustup
     requires:
       vars:
         - VERSION
