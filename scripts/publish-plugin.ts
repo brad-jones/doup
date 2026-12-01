@@ -29,7 +29,7 @@ export async function publishPlugin(token: string, registry: string, pluginPath:
 
   const annotationArgs = annotations.flatMap(([key, value]) => ["--annotation", `${key}=${value}`]);
   const args = ["wkg", "oci", "push", ...annotationArgs, reference, pluginPath];
-  console.log(args.join(""));
+  console.log(args.join(" "));
 
   const proc = Bun.spawn(args, {
     env: {
