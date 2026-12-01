@@ -36,7 +36,7 @@ tasks:
       - .git/initialized
     cmds:
       - git config pull.rebase true
-      - git config core.editor "code --wait
+      - git config core.editor "code --wait"
       - git config commit.template "$PWD/.gitmsgtpl"
       - echo "1" > .git/initialized
 
