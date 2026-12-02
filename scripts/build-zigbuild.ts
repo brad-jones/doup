@@ -25,6 +25,18 @@ const repoRoot = path.join(import.meta.dir, "..");
 // is deliberately left out, it takes precedence over WebDAV & is subject to rate limits.
 const sccacheEnv = Object.keys(process.env).filter((name) => name.startsWith("SCCACHE_WEBDAV_"));
 
+// Since rustc 1.100 the gnullvm targets link with `-nolibc --unwindlib=libunwind`, which zig cc does not act on,
+// so every _Unwind_* symbol is undefined. An explicit -lunwind makes zig link its bundled libunwind.
+const extraRustflags: Record<string, string> = {
+  "aarch64-pc-windows-gnullvm": "-C link-arg=-lunwind",
+};
+
+// Target specific RUSTFLAGS, as a prefix for the cargo command.
+const rustflagsFor = (target: string) =>
+  extraRustflags[target]
+    ? `CARGO_TARGET_${target.toUpperCase().replaceAll("-", "_")}_RUSTFLAGS='${extraRustflags[target]}' `
+    : "";
+
 // The image does not ship sccache, so fetch a static build into target/sccache/bin (once, it is kept between runs).
 const sccacheVersion = "v0.19.0";
 const sccacheBin = "/io/target/sccache/bin/sccache";
@@ -127,7 +139,9 @@ await new Crust(import.meta.file, {
     for (const target of targets) {
       console.log(`::group::${target}`);
       const start = performance.now();
-      const { exitCode } = await $`${inContainer(`cargo zigbuild -p doup-cli --release --target ${target}`)}`.nothrow();
+      const { exitCode } = await $`${
+        inContainer(`${rustflagsFor(target)}cargo zigbuild -p doup-cli --release --target ${target}`)
+      }`.nothrow();
       results.push({ target, seconds: (performance.now() - start) / 1000, ok: exitCode === 0 });
       console.log("::endgroup::");
     }
