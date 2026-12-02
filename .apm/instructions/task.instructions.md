@@ -36,13 +36,17 @@ Scripts that accept input from the command line are built with [Crust](https://c
 `@crustjs/extensions`). Full docs: <https://crustjs.com/llms.txt>. `scripts/bump-version.ts` is the reference example of
 what a good script looks like.
 
+- Put the script's functionality in an exported function (eg: `export async function doSomething()`) and only build &
+  run the CLI inside an `if (import.meta.main) { ... }` guard. The script then works standalone _and_ other scripts can
+  `import` and compose the function directly, without spawning another process. The `.action()` handler should do
+  nothing more than call the exported function.
 - Create the CLI with `new Crust(import.meta.file, { description })` and finish with `.execute()`.
 - Always add `.extend(help(), schema())` from `@crustjs/extensions` so every script has `--help` and a machine-readable
   description for agents.
 - Declare inputs with `.args({...})` (positional) and `.flags({...})` (named). Validate and convert values with a
   [Zod](https://zod.dev) schema (`schema: z.string().transform(...)`) and give each input a `description`.
-- Put the work in `.action(async ({ args, flags }) => { ... })`. Throw an `Error` on failure rather than calling
-  `process.exit`; Crust's error boundary reports it.
+- Call the exported function from `.action(async ({ args, flags }) => { ... })`. Throw an `Error` on failure rather than
+  calling `process.exit`; Crust's error boundary reports it.
 - Use `Bun.file`, `Bun.write` and `` $`...` `` from `bun` for IO and shelling out, and `import.meta.dir` to resolve
   paths relative to the script.
 - Keep scripts linear and readable, with short comments that mark each logical step.
@@ -53,11 +57,19 @@ import { z } from "zod";
 import { Crust } from "@crustjs/core";
 import { help, schema } from "@crustjs/extensions";
 
-await new Crust(import.meta.file, { description: "Does a thing." })
-  .extend(help(), schema())
-  .args({ name: "target", description: "What to act on.", schema: z.string() })
-  .action(async ({ args: { target } }) => {
-    console.log(`Acting on ${target}`);
-  })
-  .execute();
+// The functionality is exported so other scripts can `import { doSomething } from "./do-something"`.
+export async function doSomething(target: string) {
+  console.log(`Acting on ${target}`);
+}
+
+// The CLI only runs when this file is executed directly, not when it is imported.
+if (import.meta.main) {
+  await new Crust(import.meta.file, { description: "Does a thing." })
+    .extend(help(), schema())
+    .args({ name: "target", description: "What to act on.", schema: z.string() })
+    .action(async ({ args: { target } }) => {
+      await doSomething(target);
+    })
+    .execute();
+}
 ```

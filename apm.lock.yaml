@@ -182,7 +182,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:2c015afc708e096cd905808586efe1e60f548647214962cd2efa1006971e64d6
+  content_hash: sha256:10a2487f68cae1b61e227012f9c1e02158ceb6b99baba29161156e59ad08dc7e
 - kind: project-relative
   target: claude
   value: .claude/skills/forget
@@ -758,7 +758,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:d29c4d213b77170a759edb734fbbb147dc697567065077686a64074bd02cd736
+  content_hash: sha256:539861fd3f43024a2fb880ad7612d2b0e2a36a2e09c45da23b75b70c6d3c2a60
 - kind: uri
   target: lsp
   value: rust-analyzer
@@ -883,11 +883,11 @@ local_deployed_file_hashes:
   .claude/rules/apm.md: sha256:c7c0fb73710405cd4cdd9c4cb9f7c1e03139340c811e6fa4bbc958f89e0a9e34
   .claude/rules/git.md: sha256:eb73cc4e1d13fa37d9369871d63477aa9c142a70742c39e08e70cd7cff302057
   .claude/rules/pixi.md: sha256:59be54fdc327720993714c5dbd8f1a3d21c26ac59834f135237cd87ff95f0819
-  .claude/rules/task.md: sha256:2c015afc708e096cd905808586efe1e60f548647214962cd2efa1006971e64d6
+  .claude/rules/task.md: sha256:10a2487f68cae1b61e227012f9c1e02158ceb6b99baba29161156e59ad08dc7e
   .claude/skills/forget/SKILL.md: sha256:0bc5c91fb4bde11c296c280ee034baeb010fa3c30239cc90c7d89fa886b86eb9
   .claude/skills/remember/SKILL.md: sha256:238a5dcf04d1ff0d42eec31f2908fff012d8a19d7fbf98bff67dcb7cf5bddd90
   .github/hooks/doup-memory.json: sha256:5b33677d36c78c5a90182dd873a63790befd81f28b8ac783312b87b1378c1bd1
   .github/instructions/apm.instructions.md: sha256:248cba2eb533768e960dbc31c78f660581f4b5457075aaaa3bcb6786b258fc65
   .github/instructions/git.instructions.md: sha256:6aa4074dac0f5050e00d185fa230f85ec4f7ddc39ac4de80e3f90b0412685336
   .github/instructions/pixi.instructions.md: sha256:b2cb7edf9fd7ea252ee0aeea460351fb86fe322105e8961df631d7f080ed1c00
-  .github/instructions/task.instructions.md: sha256:d29c4d213b77170a759edb734fbbb147dc697567065077686a64074bd02cd736
+  .github/instructions/task.instructions.md: sha256:539861fd3f43024a2fb880ad7612d2b0e2a36a2e09c45da23b75b70c6d3c2a60
