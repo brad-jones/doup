@@ -64,7 +64,7 @@ export async function formatArtifacts(repo: string, runId: string, version: stri
     for (const file of files.toSorted()) {
       const digest = await sha256(path.join(artifactsDir, artifact.name, file));
       rows.push(
-        `| \`${file}\` | [${artifact.name}](${url}) | ${publishedAs(artifact.name, file, version)} | \`${digest}\` |`,
+        `| [${artifact.name}](${url}) | ${publishedAs(artifact.name, file, version)} | \`${digest}\` |`,
       );
     }
   }
@@ -78,8 +78,8 @@ export async function formatArtifacts(repo: string, runId: string, version: stri
     `Built by [workflow run ${runId}](https://github.com/${repo}/actions/runs/${runId}).`,
     "Merging this PR publishes exactly these artifacts.",
     "",
-    "| File | Artifact | Published as | SHA-256 |",
-    "| --- | --- | --- | --- |",
+    "| Artifact | Published as | SHA-256 |",
+    "| --- | --- | --- |",
     ...rows,
     "",
     "Digests are of the files as built, GitHub Release binaries are gzipped when published.",
