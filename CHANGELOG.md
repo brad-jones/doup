@@ -5,7 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-### [v0.1.5](https://github.com/brad-jones/doup/compare/v0.1.4...1be2b47ab52f3728da67988394c60f607387c688) (2026-12-02)
+### [v0.1.6](https://github.com/brad-jones/doup/compare/v0.1.5...ec972a7322c0db252e5e20d4f770a4016c88e401) (2026-12-02)
+
+#### Changed
+
+* build aarch64-apple-darwin
+([ec972a7](https://github.com/brad-jones/doup/commit/ec972a7322c0db252e5e20d4f770a4016c88e401))
+* setup pr based releases
+([ea86024](https://github.com/brad-jones/doup/commit/ea8602424ce863aa067cb85e9208c99d93a7ef04))
+
+### [v0.1.5](https://github.com/brad-jones/doup/compare/v0.1.4...v0.1.5) (2026-12-02)
 
 #### Fixed
 
