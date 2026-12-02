@@ -5,12 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-### [v0.1.2](https://github.com/brad-jones/doup/compare/v0.1.1...8d818cff02ac4c84cec299137399f35353ffcc6c) (2026-12-01)
+### [v0.1.3](https://github.com/brad-jones/doup/compare/v0.1.2...ca457917cb78d0d69879fc40f3b03402fabeebe6) (2026-12-02)
+
+#### Fixed
+
+* **release:** i think if the commit matches the tag then it will be ignored
+in the changelog by default, which is what we are after.
+([ca45791](https://github.com/brad-jones/doup/commit/ca457917cb78d0d69879fc40f3b03402fabeebe6))
+
+#### Changed
+
+* fix task file typo
+([c7e9273](https://github.com/brad-jones/doup/commit/c7e9273b1347405f66928a38e0d7d1224dc6e899))
+* bump apm lock file
+([590e017](https://github.com/brad-jones/doup/commit/590e01781851b22d5fda16cd2bb1c0c9c90342ac))
+
+### [v0.1.2](https://github.com/brad-jones/doup/compare/v0.1.1...v0.1.2) (2026-12-01)
 
 #### Fixed
 
 * what happens if we generate the gh notes before the claude release commit
 ([8d818cf](https://github.com/brad-jones/doup/commit/8d818cff02ac4c84cec299137399f35353ffcc6c))
+
+#### Changed
+
+* **release:** 0.1.2
+([7f3e60f](https://github.com/brad-jones/doup/commit/7f3e60fbde47caecf1dd6e9c242d75cf2e44e825))
 
 ### [v0.1.1](https://github.com/brad-jones/doup/compare/v0.1.0...v0.1.1) (2026-12-01)
 
