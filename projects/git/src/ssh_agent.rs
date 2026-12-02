@@ -20,6 +20,7 @@ use tokio::task::AbortHandle;
 /// Only the public key and the socket live on disk (owner-only), so a killed process leaks no secret.
 #[derive(Debug)]
 pub(crate) struct SshAgent {
+  #[cfg(unix)]
   socket: PathBuf,
   public_key: PathBuf,
   #[cfg(windows)]
@@ -53,6 +54,7 @@ impl SshAgent {
       std::fs::write(&ssh_config, format!("IdentityAgent {pipe}\n")).map_err(GitError::SshAgent)?;
     }
     Ok(Self {
+      #[cfg(unix)]
       socket,
       public_key,
       #[cfg(windows)]
