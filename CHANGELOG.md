@@ -5,7 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-### [v0.1.4](https://github.com/brad-jones/doup/compare/v0.1.3...6eae91cc63f57336ffe9f40bdd3b11f7c5156030) (2026-12-02)
+### [v0.1.5](https://github.com/brad-jones/doup/compare/v0.1.4...1be2b47ab52f3728da67988394c60f607387c688) (2026-12-02)
+
+#### Fixed
+
+* minor tweaks to release logging
+([1be2b47](https://github.com/brad-jones/doup/commit/1be2b47ab52f3728da67988394c60f607387c688))
+
+### [v0.1.4](https://github.com/brad-jones/doup/compare/v0.1.3...v0.1.4) (2026-12-02)
 
 #### Fixed
 

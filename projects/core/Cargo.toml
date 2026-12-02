@@ -1,6 +1,6 @@
 [package]
 name = "doup-core"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 description = "Updates the dependencies of every repo doup is configured for, opening, updating & closing pull requests."
 
