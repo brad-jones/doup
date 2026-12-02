@@ -31,6 +31,28 @@ export function stripReleaseMetadata(body: string) {
     .trim() + "\n";
 }
 
+/**
+ * convco hard wraps long list items. Github renders those newlines as line
+ * breaks in PR bodies and release notes, so we join the continuation lines
+ * back onto their list item.
+ */
+export function unwrapListItems(markdown: string) {
+  const out: string[] = [];
+  let inItem = false;
+  for (const line of markdown.split("\n")) {
+    if (line.startsWith("* ")) {
+      inItem = true;
+    } else if (inItem && line.trim() !== "" && !line.startsWith("#")) {
+      out[out.length - 1] += ` ${line.trim()}`;
+      continue;
+    } else {
+      inItem = false;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
 const artifactList = z.object({
   artifacts: z.array(z.object({ id: z.number(), name: z.string() })),
 });
@@ -103,13 +125,13 @@ export async function prepareReleasePr(
   // Bump the version numbers in the various manifests & regenerate the full changelog.
   // These changes are what gets committed to the release PR branch.
   await bumpVersion(version);
-  await $`convco changelog -u ${version} -o CHANGELOG.md`;
+  await Bun.write("CHANGELOG.md", unwrapListItems(await $`convco changelog -u ${version}`.text()));
 
   // Generate just the most recent version not the entire changelog, this
   // becomes the PR body & eventually the body of the Github Release.
   // We drop the changelog preamble, leaving only the section for this version.
   const changelog = await $`convco changelog -m 1 -u ${version}`.text();
-  const notes = changelog.slice(Math.max(changelog.indexOf("\n### "), 0)).trim();
+  const notes = unwrapListItems(changelog.slice(Math.max(changelog.indexOf("\n### "), 0)).trim());
 
   const artifacts = await formatArtifacts(repo, runId, version, pluginsDir);
   await Bun.write(bodyFile, `${notes}\n\n${artifacts}\n\n${formatMarker(runId, version)}\n`);
