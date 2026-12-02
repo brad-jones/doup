@@ -172,6 +172,13 @@ tasks:
     cmds:
       - bun {{.TASKFILE_DIR}}/scripts/build-plugins.ts
 
+  run:lock:
+    desc: Runs the doup lock command
+    deps:
+      - build:cli
+    cmds:
+      - ./target/release/doup{{if eq OS "windows"}}.exe{{end}} lock
+
   run:update:
     desc: Runs a freshly built doup against freshly built plugins against this repo in local mode.
     deps:
