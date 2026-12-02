@@ -9,10 +9,11 @@ const DOUP_REPO = "https://github.com/brad-jones/doup";
 
 export async function publishPlugin(token: string, registry: string, pluginPath: string, version: string) {
   const name = path.parse(pluginPath).name.replace(/^doup_/, "").replaceAll("_", "-");
-  const reference = `${registry}/${name}:${version}`;
+  const ociReference = `${registry}/${name}:${version}`;
+  const wkgReference = `doup:${name}@${version}`;
 
   if (await pluginExists(token, registry, name, version)) {
-    console.log(`${reference} already exists, skipping`);
+    console.log(`${wkgReference} already exists, skipping`);
     return;
   }
 
@@ -28,10 +29,8 @@ export async function publishPlugin(token: string, registry: string, pluginPath:
   if (description) annotations.push(["org.opencontainers.image.description", description]);
 
   const annotationArgs = annotations.flatMap(([key, value]) => ["--annotation", `${key}=${value}`]);
-  const args = ["wkg", "oci", "push", ...annotationArgs, reference, pluginPath];
-  console.log(args.join(" "));
 
-  const proc = Bun.spawn(args, {
+  const proc = Bun.spawn(["wkg", "oci", "push", ...annotationArgs, ociReference, pluginPath], {
     env: {
       ...process.env,
       WKG_OCI_USERNAME: "doup",
@@ -40,6 +39,8 @@ export async function publishPlugin(token: string, registry: string, pluginPath:
   });
 
   if ((await proc.exited) !== 0) process.exit(1);
+
+  console.log(`Published ${wkgReference}`);
 }
 
 async function getPluginDescription(pluginPath: string) {

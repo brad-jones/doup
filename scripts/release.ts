@@ -11,6 +11,8 @@ import { publishPlugin } from "./publish-plugin";
 export async function release(token: string, registry: string, version: string) {
   if (!Bun.env["CI"]) throw new Error("This assumes it is running inside the GHA pipeline.");
 
+  console.log(`::group::Bump Version to ${version}`);
+
   // Add the v prefix to the git tag for the release.
   const tag = `v${version}`;
 
@@ -25,6 +27,9 @@ export async function release(token: string, registry: string, version: string) 
   await $`git push`;
   await $`git push --tags`;
 
+  console.log("::endgroup::");
+  console.log("::group::Publishing WASM Modules");
+
   // Publish the WIT Contract
   await $`wkg publish ${path.join(import.meta.dir, "../artifacts/wit/doup-plugin.wasm")}`
     .env({
@@ -37,24 +42,39 @@ export async function release(token: string, registry: string, version: string) 
     await publishPlugin(token, registry, pluginPath, version);
   }
 
+  console.log("::endgroup::");
+  console.log("::group::Preparing Github release artifacts");
+
   // Publish the Github Release
-  console.log("preparing gh release artifacts");
+  console.log(`mkdir -p ./release`);
   await $`mkdir -p ./release`;
+
   for await (const src of new Glob(path.join(import.meta.dir, "../artifacts/*/doup")).scan()) {
     const parts = src.split("/");
     const triple = parts[parts.length - 2];
+    console.log(`mv ${src} ./release/doup_${triple}`);
     await $`mv ${src} ./release/doup_${triple}`;
   }
 
-  console.log("gzipping gh release artifacts");
+  console.log(`gzip ./release/*`);
   await $`gzip ./release/*`;
 
   // provide a final view of what is about to be published
   await $`tree ./release`;
 
-  console.log("publishing gh release");
+  // Generate just the most recent version not the entire changelog
+  // to include as the body of the Github Release.
   const releaseNotes = await $`convco changelog -m 1 -u ${version}`.text();
+  console.log("\n--- Release Notes ---");
+  console.log(releaseNotes);
+  console.log("---\n");
+
+  console.log("::endgroup::");
+  console.log("::group::Publishing Github release");
+
   await $`gh release create ${tag} --notes ${releaseNotes} ./release/*`;
+
+  console.log("::endgroup::");
 }
 
 if (import.meta.main) {

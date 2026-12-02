@@ -203,6 +203,7 @@ tasks:
     desc: Performs the final release of doup, publishing all artifacts.
     deps:
       - init:bun
+      - init:rustup
     requires:
       vars:
         - VERSION
