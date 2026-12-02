@@ -177,12 +177,12 @@ jobs:
 
   # Opens (or updates) a PR proposing the next release. The PR is kept on a fixed branch so every
   # subsequent push to master simply refreshes it, until the day it is merged.
-  release-pr:
+  release-prepare:
     needs: [context, checks, build]
     if: github.ref == 'refs/heads/master' && needs.context.outputs.current != needs.context.outputs.next
     runs-on: avrea-ubuntu-26.04-4-vcpu
     concurrency:
-      group: release-pr
+      group: release-prepare
       cancel-in-progress: false
     permissions:
       actions: read
