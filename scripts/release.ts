@@ -11,14 +11,17 @@ import { publishPlugin } from "./publish-plugin";
 export async function release(token: string, registry: string, version: string) {
   if (!Bun.env["CI"]) throw new Error("This assumes it is running inside the GHA pipeline.");
 
+  // Add the v prefix to the git tag for the release.
+  const tag = `v${version}`;
+
   // Bump the version numbers in the various manifests, generate a changelog, commit & push
   await bumpVersion(version);
   await $`convco changelog -u ${version} -o CHANGELOG.md`;
   await $`git config --global user.name github-actions[bot]`;
   await $`git config --global user.email github-actions[bot]@users.noreply.github.com`;
   await $`git add -A`;
-  await $`git commit -m "chore(release): v${version}"`;
-  await $`git tag v${version}`;
+  await $`git commit -m "release: ${tag}"`;
+  await $`git tag ${tag}`;
   await $`git push`;
   await $`git push --tags`;
 
@@ -51,7 +54,7 @@ export async function release(token: string, registry: string, version: string) 
 
   console.log("publishing gh release");
   const releaseNotes = await $`convco changelog -m 1 -u ${version}`.text();
-  await $`gh release create v${version} --notes ${releaseNotes} ./release/*`;
+  await $`gh release create ${tag} --notes ${releaseNotes} ./release/*`;
 }
 
 if (import.meta.main) {
