@@ -133,13 +133,14 @@ await new Crust(import.meta.file, {
     // Pulling the image & installing the toolchain is not part of what we are benchmarking.
     console.log("::group::setup");
     await $`docker pull ${image}`;
+    // sccache is installed before anything runs cargo, as RUSTC_WRAPPER points at it & cargo invokes it for `rustc -vV`
     const setupScript = [
       "mkdir -p /io/target/zigbuild /io/target/sccache",
+      ...(sccache ? [installSccache] : []),
       "rustup install --no-self-update",
       `rustup target add ${targets.join(" ")}`,
       // Download the crates up front so the concurrent builds do not all fight over the registry
       "cargo fetch --locked",
-      ...(sccache ? [installSccache] : []),
     ].join(" && ");
     const setup = await $`${[
       ...dockerRun,
