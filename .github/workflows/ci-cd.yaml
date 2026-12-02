@@ -89,7 +89,7 @@ jobs:
           #- { target: x86_64-pc-windows-msvc, os: avrea-windows-2025-4-vcpu, exeSuffix: ".exe", plugins: false }
           #- { target: aarch64-pc-windows-msvc, os: windows-11-arm, exeSuffix: ".exe", plugins: false }
           #- { target: x86_64-apple-darwin, os: macos-15-intel, exeSuffix: "", plugins: false }
-          #- { target: aarch64-apple-darwin, os: avrea-macos-26-8-vcpu, exeSuffix: "", plugins: false }
+          - { target: aarch64-apple-darwin, os: avrea-macos-26-8-vcpu, exeSuffix: "", plugins: false }
     steps:
       - name: ⬇️ Git Checkout
         uses: actions/checkout@v7
