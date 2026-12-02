@@ -25,9 +25,10 @@ jobs:
       - name: 📦 Install node_modules
         run: task init:bun
 
-      # Runs the build inside the ghcr.io/rust-cross/cargo-zigbuild docker image, so this can be run locally too.
+      # Avrea pre-configures the WebDAV sccache backend (SCCACHE_WEBDAV_* env) & a crates.io cache in
+      # ~/.cargo/config.toml, both are handed through to the docker container by the script.
       - name: 🏗️ Build CLI for all targets
-        run: build-zigbuild.ts
+        run: build-zigbuild.ts --cargo-config ~/.cargo/config.toml
 
       # Only the x86_64 linux binaries can run on this runner.
       - name: 🧪 Smoke Test Binaries

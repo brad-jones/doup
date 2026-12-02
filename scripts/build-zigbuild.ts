@@ -3,6 +3,7 @@ import { Crust } from "@crustjs/core";
 import { help, schema } from "@crustjs/extensions";
 import { $ } from "bun";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { z } from "zod";
 
@@ -19,6 +20,17 @@ const allTargets = [
 ];
 
 const repoRoot = path.join(import.meta.dir, "..");
+
+// Remote sccache backend settings found in the environment are handed to the container. The GHA backend
+// is deliberately left out, it takes precedence over WebDAV & is subject to rate limits.
+const sccacheEnv = Object.keys(process.env).filter((name) => name.startsWith("SCCACHE_WEBDAV_"));
+
+// The image does not ship sccache, so fetch a static build into target/sccache/bin (once, it is kept between runs).
+const sccacheVersion = "v0.19.0";
+const sccacheBin = "/io/target/sccache/bin/sccache";
+const installSccache = `[ -x ${sccacheBin} ] || { mkdir -p /io/target/sccache/bin && curl -fsSL ` +
+  `https://github.com/mozilla/sccache/releases/download/${sccacheVersion}/sccache-${sccacheVersion}-$(uname -m)-unknown-linux-musl.tar.gz ` +
+  `| tar -xz --strip-components=1 -C /io/target/sccache/bin sccache-${sccacheVersion}-$(uname -m)-unknown-linux-musl/sccache; }`;
 
 await new Crust(import.meta.file, {
   description: `
@@ -43,8 +55,28 @@ await new Crust(import.meta.file, {
       default: "ghcr.io/rust-cross/cargo-zigbuild",
       description: "The docker image to build in.",
     },
+    sccache: {
+      type: "boolean",
+      default: true,
+      description:
+        "Compile through sccache. Any SCCACHE_WEBDAV_* variables in the environment (eg: on Avrea runners) are passed through to the container, otherwise it caches to target/sccache. Use --no-sccache to disable.",
+    },
+    "cargo-config": {
+      type: "string",
+      description:
+        "A cargo config.toml to mount into the container, eg: ~/.cargo/config.toml on Avrea runners which points crates.io at their cache.",
+    },
   })
-  .action(async ({ flags: { targets, image } }) => {
+  .action(async ({ flags: { targets, image, sccache, "cargo-config": cargoConfig } }) => {
+    if (cargoConfig) {
+      cargoConfig = path.resolve(cargoConfig.replace(/^~(?=\/)/, os.homedir()));
+      if (!(await Bun.file(cargoConfig).exists())) throw new Error(`Cargo config not found: ${cargoConfig}`);
+    }
+    if (sccache) {
+      console.log(
+        sccacheEnv.length > 0 ? `sccache remote: ${sccacheEnv.join(", ")}` : "sccache local: target/sccache/cache",
+      );
+    }
     // Named volumes keep the rust toolchain & the cargo registry between runs & docker seeds a new
     // volume from the image's own content. Delete the volumes to start fresh, eg: `docker volume rm doup-zigbuild-rustup`
     const dockerRun = [
@@ -61,23 +93,29 @@ await new Crust(import.meta.file, {
       "doup-zigbuild-registry:/usr/local/cargo/registry",
       "-v",
       "doup-zigbuild-git:/usr/local/cargo/git",
+      ...(cargoConfig ? ["-v", `${cargoConfig}:/usr/local/cargo/config.toml:ro`] : []),
       "-e",
       "CARGO_TARGET_DIR=/io/target/zigbuild",
+      ...(sccache ? ["-e", `RUSTC_WRAPPER=${sccacheBin}`, "-e", "SCCACHE_DIR=/io/target/sccache/cache"] : []),
+      ...(sccache ? sccacheEnv.flatMap((name) => ["-e", name]) : []),
       image,
     ];
 
     // The container runs as root, hand the build output back to whoever ran us so it is not left root owned.
     const chown = process.getuid && process.getgid
-      ? `chown -R ${process.getuid()}:${process.getgid()} /io/target/zigbuild`
+      ? `chown -R ${process.getuid()}:${process.getgid()} /io/target/zigbuild /io/target/sccache`
       : "true";
     const inContainer = (script: string) => [...dockerRun, "sh", "-c", `${script}; status=$?; ${chown}; exit $status`];
 
     // Pulling the image & installing the toolchain is not part of what we are benchmarking.
     console.log("::group::setup");
     await $`docker pull ${image}`;
-    const setupScript = `mkdir -p /io/target/zigbuild && rustup install --no-self-update && rustup target add ${
-      targets.join(" ")
-    }`;
+    const setupScript = [
+      "mkdir -p /io/target/zigbuild /io/target/sccache",
+      "rustup install --no-self-update",
+      `rustup target add ${targets.join(" ")}`,
+      ...(sccache ? [installSccache] : []),
+    ].join(" && ");
     const setup = await $`${inContainer(setupScript)}`.nothrow();
     console.log("::endgroup::");
     if (setup.exitCode !== 0) throw new Error("Failed to set up the toolchain");
