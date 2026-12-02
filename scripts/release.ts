@@ -5,8 +5,8 @@ import { $, Glob } from "bun";
 import * as path from "node:path";
 import { Version } from "semver-cargo";
 import { z } from "zod";
-import { publishPlugin } from "./publish-plugin";
-import { parseMarker, stripMarker } from "./release-prepare";
+import { defaultRegistry, publishPlugin } from "./publish-plugin";
+import { parseMarker, stripReleaseMetadata } from "./release-prepare";
 
 export async function release(token: string, registry: string, version: string, prNumber: string) {
   if (!Bun.env["CI"]) throw new Error("This assumes it is running inside the GHA pipeline.");
@@ -17,13 +17,13 @@ export async function release(token: string, registry: string, version: string, 
   const tag = `v${version}`;
 
   // The release PR body is the proposed changelog, which may have been edited by hand,
-  // it becomes the body of the Github Release (minus the hidden marker).
+  // it becomes the body of the Github Release (minus the artifacts table & hidden marker).
   const prBody = await $`gh pr view ${prNumber} --json body --jq .body`.text();
   const marker = parseMarker(prBody);
   if (marker?.version !== version) {
     throw new Error(`Release PR #${prNumber} is for version ${marker?.version}, expected ${version}.`);
   }
-  const releaseNotes = stripMarker(prBody);
+  const releaseNotes = stripReleaseMetadata(prBody);
 
   // The artifacts we are about to publish were built with the version from the PR,
   // make sure the commit being released agrees, otherwise we would publish the wrong thing.
@@ -97,7 +97,7 @@ if (import.meta.main) {
       },
       registry: {
         type: "string",
-        default: "ghcr.io/brad-jones/doup",
+        default: defaultRegistry,
         description: "The OCI registry that plugins will be published to.",
       },
     })

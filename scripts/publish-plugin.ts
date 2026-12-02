@@ -7,13 +7,24 @@ import { z } from "zod";
 
 const DOUP_REPO = "https://github.com/brad-jones/doup";
 
+export const defaultRegistry = "ghcr.io/brad-jones/doup";
+
+/** The wkg package reference of a plugin, eg: `doup:ecosystem-plugin-cargo@0.1.6`. */
+export function wkgReference(pluginPath: string, version: string) {
+  return `doup:${pluginName(pluginPath)}@${version}`;
+}
+
+/** The short name of a plugin, derived from its wasm file name, eg: `ecosystem-plugin-cargo`. */
+export function pluginName(pluginPath: string) {
+  return path.parse(pluginPath).name.replace(/^doup_/, "").replaceAll("_", "-");
+}
+
 export async function publishPlugin(token: string, registry: string, pluginPath: string, version: string) {
-  const name = path.parse(pluginPath).name.replace(/^doup_/, "").replaceAll("_", "-");
+  const name = pluginName(pluginPath);
   const ociReference = `${registry}/${name}:${version}`;
-  const wkgReference = `doup:${name}@${version}`;
 
   if (await pluginExists(token, registry, name, version)) {
-    console.log(`${wkgReference} already exists, skipping`);
+    console.log(`${wkgReference(pluginPath, version)} already exists, skipping`);
     return;
   }
 
@@ -40,7 +51,7 @@ export async function publishPlugin(token: string, registry: string, pluginPath:
 
   if ((await proc.exited) !== 0) process.exit(1);
 
-  console.log(`Published ${wkgReference}`);
+  console.log(`Published ${wkgReference(pluginPath, version)}`);
 }
 
 async function getPluginDescription(pluginPath: string) {
@@ -82,7 +93,7 @@ if (import.meta.main) {
       },
       registry: {
         type: "string",
-        default: "ghcr.io/brad-jones/doup",
+        default: defaultRegistry,
         description: "The OCI registry that the plugin will be published to.",
       },
       version: {

@@ -185,6 +185,7 @@ jobs:
       group: release-pr
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: write
       pull-requests: write
     steps:
@@ -212,8 +213,16 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
-      # The PR body is the proposed release notes & ends with a hidden marker pointing to this run, that is
-      # how the release job later finds the artifacts that were built for the PR.
+      # Used to list & checksum what we are about to propose.
+      # Same run as the build job, so no run-id needed.
+      - name: ⬇️ Download Built Artifacts
+        if: steps.fresh.outputs.latest == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      # The PR body is the proposed release notes, followed by a table of the artifacts built by this run & a
+      # hidden marker pointing to this run, that is how the release job later finds the artifacts for the PR.
       - name: 📝 Prepare Release
         if: steps.fresh.outputs.latest == 'true'
         run: task release:prepare
@@ -221,6 +230,7 @@ jobs:
           VERSION: ${{ needs.context.outputs.next }}
           RUN_ID: ${{ github.run_id }}
           BODY_FILE: ${{ runner.temp }}/release-pr-body.md
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: 🔀 Create or Update Release PR
         if: steps.fresh.outputs.latest == 'true'
