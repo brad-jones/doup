@@ -35,39 +35,46 @@ const artifactList = z.object({
   artifacts: z.array(z.object({ id: z.number(), name: z.string() })),
 });
 
-// Describes where a file from an uploaded workflow artifact ends up, see release.ts for how they are published.
-function publishedAs(artifactName: string, file: string, version: string) {
-  switch (artifactName) {
-    case "wit":
-      return `GHCR (\`doup:plugin@${version}\`)`;
-    case "plugins":
-      return `GHCR (\`${wkgReference(file, version)}\`)`;
-    default:
-      return `GitHub Release (\`doup_${artifactName}.gz\`)`;
-  }
-}
+// A row of the table.
+type Row = { name: string; location: string; artifact: string };
 
-async function sha256(file: string) {
-  return new Bun.CryptoHasher("sha256").update(await Bun.file(file).arrayBuffer()).digest("hex");
-}
-
-export async function formatArtifacts(repo: string, runId: string, version: string, artifactsDir: string) {
+export async function formatArtifacts(repo: string, runId: string, version: string, pluginsDir: string) {
   const { artifacts } = artifactList.parse(
     await $`gh api repos/${repo}/actions/runs/${runId}/artifacts?per_page=100`.json(),
   );
 
-  // One row per file, the artifacts that have been downloaded are what we are going to publish.
-  const rows: string[] = [];
+  const link = ({ id, name }: { id: number; name: string }) =>
+    `[${name}](https://github.com/${repo}/actions/runs/${runId}/artifacts/${id})`;
+
+  // Each built artifact is published to Github, see release.ts. The CLI binaries are one artifact each,
+  // while the "plugins" artifact holds many files, which are each published individually.
+  const binaries: Row[] = [];
+  const wit: Row[] = [];
+  const platformPlugins: Row[] = [];
+  const ecosystemPlugins: Row[] = [];
   for (const artifact of artifacts.toSorted((a, b) => a.name.localeCompare(b.name))) {
-    const url = `https://github.com/${repo}/actions/runs/${runId}/artifacts/${artifact.id}`;
-    const files = await Array.fromAsync(new Glob("*").scan({ cwd: path.join(artifactsDir, artifact.name) }));
-    for (const file of files.toSorted()) {
-      const digest = await sha256(path.join(artifactsDir, artifact.name, file));
-      rows.push(
-        `| [${artifact.name}](${url}) | ${publishedAs(artifact.name, file, version)} | \`${digest}\` |`,
-      );
+    switch (artifact.name) {
+      case "wit":
+        wit.push({ name: `doup:plugin@${version}`, location: "Github Container Registry", artifact: link(artifact) });
+        break;
+      case "plugins":
+        for (const file of (await Array.fromAsync(new Glob("*.wasm").scan({ cwd: pluginsDir }))).toSorted()) {
+          // File names look like doup_<type>_plugin_<name>.wasm
+          const type = file.split("_")[1];
+          (type === "platform" ? platformPlugins : ecosystemPlugins).push({
+            name: wkgReference(file, version),
+            location: "Github Container Registry",
+            artifact: link(artifact),
+          });
+        }
+        break;
+      default:
+        binaries.push({ name: `doup_${artifact.name}.gz`, location: "Github Release", artifact: link(artifact) });
     }
   }
+
+  const header = { name: "Published Name", location: "Published Location", artifact: "Built Artifact" };
+  const line = (row: Row) => `| ${row.name} | ${row.location} | ${row.artifact} |`;
 
   return [
     "<!-- doup-release-artifacts:start -->",
@@ -78,11 +85,10 @@ export async function formatArtifacts(repo: string, runId: string, version: stri
     `Built by [workflow run ${runId}](https://github.com/${repo}/actions/runs/${runId}).`,
     "Merging this PR publishes exactly these artifacts.",
     "",
-    "| Artifact | Published as | SHA-256 |",
+    line(header),
     "| --- | --- | --- |",
-    ...rows,
+    ...[...binaries, ...wit, ...platformPlugins, ...ecosystemPlugins].map((_) => line({ ..._, name: `\`${_.name}\`` })),
     "",
-    "Digests are of the files as built, GitHub Release binaries are gzipped when published.",
     "<!-- doup-release-artifacts:end -->",
   ].join("\n");
 }
@@ -91,7 +97,7 @@ export async function prepareReleasePr(
   version: string,
   repo: string,
   runId: string,
-  artifactsDir: string,
+  pluginsDir: string,
   bodyFile: string,
 ) {
   // Bump the version numbers in the various manifests & regenerate the full changelog.
@@ -105,7 +111,7 @@ export async function prepareReleasePr(
   const changelog = await $`convco changelog -m 1 -u ${version}`.text();
   const notes = changelog.slice(Math.max(changelog.indexOf("\n### "), 0)).trim();
 
-  const artifacts = await formatArtifacts(repo, runId, version, artifactsDir);
+  const artifacts = await formatArtifacts(repo, runId, version, pluginsDir);
   await Bun.write(bodyFile, `${notes}\n\n${artifacts}\n\n${formatMarker(runId, version)}\n`);
 
   console.log("\n--- Release PR Body ---");
@@ -133,10 +139,10 @@ if (import.meta.main) {
         required: true,
         description: "The id of the workflow run that built the artifacts for this release.",
       },
-      "artifacts-dir": {
+      "plugins-dir": {
         type: "string",
-        default: path.join(import.meta.dir, "../artifacts"),
-        description: "Where the artifacts built by the run have been downloaded to.",
+        default: path.join(import.meta.dir, "../artifacts/plugins"),
+        description: "Where the plugins artifact built by the run has been downloaded to.",
       },
       "body-file": {
         type: "string",
@@ -150,7 +156,7 @@ if (import.meta.main) {
       schema: z.string().transform((_) => Version.parse(_).toString()),
     })
     .action(async ({ flags, args: { version } }) => {
-      await prepareReleasePr(version, flags.repo, flags["run-id"], flags["artifacts-dir"], flags["body-file"]);
+      await prepareReleasePr(version, flags.repo, flags["run-id"], flags["plugins-dir"], flags["body-file"]);
     })
     .execute();
 }
