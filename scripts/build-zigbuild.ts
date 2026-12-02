@@ -46,10 +46,10 @@ const installSccache = `[ -x ${sccacheBin} ] || { mkdir -p /io/target/sccache/bi
 
 await new Crust(import.meta.file, {
   description: `
-    Cross compiles the doup CLI for every supported target using cargo-zigbuild, timing each target.
+    Cross compiles the doup CLI for every supported target concurrently using cargo-zigbuild, timing each target.
     Everything runs inside the cargo-zigbuild docker image (it provides zig & a macOS SDK), so the only
     requirement is docker, which means this works the same locally as it does in CI.
-    Binaries land in target/zigbuild/<target>/release/. The timings are printed & appended
+    Binaries land in target/zigbuild/<target>/<target>/release/. The timings are printed & appended
     to $GITHUB_STEP_SUMMARY when it is set.
   `,
 })
@@ -106,18 +106,29 @@ await new Crust(import.meta.file, {
       "-v",
       "doup-zigbuild-git:/usr/local/cargo/git",
       ...(cargoConfig ? ["-v", `${cargoConfig}:/usr/local/cargo/config.toml:ro`] : []),
-      "-e",
-      "CARGO_TARGET_DIR=/io/target/zigbuild",
       ...(sccache ? ["-e", `RUSTC_WRAPPER=${sccacheBin}`, "-e", "SCCACHE_DIR=/io/target/sccache/cache"] : []),
       ...(sccache ? sccacheEnv.flatMap((name) => ["-e", name]) : []),
       image,
     ];
 
     // The container runs as root, hand the build output back to whoever ran us so it is not left root owned.
-    const chown = process.getuid && process.getgid
-      ? `chown -R ${process.getuid()}:${process.getgid()} /io/target/zigbuild /io/target/sccache`
-      : "true";
-    const inContainer = (script: string) => [...dockerRun, "sh", "-c", `${script}; status=$?; ${chown}; exit $status`];
+    const owner = process.getuid && process.getgid ? `${process.getuid()}:${process.getgid()}` : undefined;
+    const chown = (dirs: string[]) => (owner ? `chown -R ${owner} ${dirs.join(" ")}` : "true");
+
+    // Each target gets its own cargo target dir, as cargo locks the whole dir & would otherwise run the builds
+    // one at a time. The output of a target ends up at target/zigbuild/<target>/<target>/release/
+    const buildInContainer = (target: string, script: string) => {
+      const dir = `/io/target/zigbuild/${target}`;
+      return [
+        ...dockerRun.slice(0, -1),
+        "-e",
+        `CARGO_TARGET_DIR=${dir}`,
+        image,
+        "sh",
+        "-c",
+        `${script}; status=$?; ${chown([dir, "/io/target/sccache"])}; exit $status`,
+      ];
+    };
 
     // Pulling the image & installing the toolchain is not part of what we are benchmarking.
     console.log("::group::setup");
@@ -126,25 +137,32 @@ await new Crust(import.meta.file, {
       "mkdir -p /io/target/zigbuild /io/target/sccache",
       "rustup install --no-self-update",
       `rustup target add ${targets.join(" ")}`,
+      // Download the crates up front so the concurrent builds do not all fight over the registry
+      "cargo fetch --locked",
       ...(sccache ? [installSccache] : []),
     ].join(" && ");
-    const setup = await $`${inContainer(setupScript)}`.nothrow();
+    const setup = await $`${[
+      ...dockerRun,
+      "sh",
+      "-c",
+      `${setupScript}; status=$?; ${chown(["/io/target/zigbuild", "/io/target/sccache"])}; exit $status`,
+    ]}`.nothrow();
     console.log("::endgroup::");
     if (setup.exitCode !== 0) throw new Error("Failed to set up the toolchain");
 
-    const results: { target: string; seconds: number; ok: boolean }[] = [];
     const total = performance.now();
 
-    // Build every target, even after a failure, so the benchmark is complete.
-    for (const target of targets) {
-      console.log(`::group::${target}`);
+    // Build every target at once, failures do not stop the others so the benchmark is complete. Output is buffered
+    // & printed as one group per target, once it finishes, so the logs of the targets do not interleave.
+    const results = await Promise.all(targets.map(async (target) => {
       const start = performance.now();
-      const { exitCode } = await $`${
-        inContainer(`${rustflagsFor(target)}cargo zigbuild -p doup-cli --release --target ${target}`)
-      }`.nothrow();
-      results.push({ target, seconds: (performance.now() - start) / 1000, ok: exitCode === 0 });
-      console.log("::endgroup::");
-    }
+      const { exitCode, stdout, stderr } = await $`${
+        buildInContainer(target, `${rustflagsFor(target)}cargo zigbuild -p doup-cli --release --target ${target}`)
+      }`.nothrow().quiet();
+      const seconds = (performance.now() - start) / 1000;
+      console.log(`::group::${target} (${seconds.toFixed(1)}s)\n${stdout}${stderr}\n::endgroup::`);
+      return { target, seconds, ok: exitCode === 0 };
+    }));
 
     // Report the timings
     const rows = results.map((r) => `| ${r.target} | ${r.ok ? "✅" : "❌"} | ${r.seconds.toFixed(1)}s |`);
@@ -153,7 +171,7 @@ await new Crust(import.meta.file, {
       "| Target | Status | Time |",
       "| --- | --- | --- |",
       ...rows,
-      `| **Total** | | **${totalSeconds}s** |`,
+      `| **Total (wall clock)** | | **${totalSeconds}s** |`,
     ].join("\n");
     console.log(table);
     if (process.env.GITHUB_STEP_SUMMARY) {

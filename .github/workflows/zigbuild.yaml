@@ -1,7 +1,8 @@
-name: Zigbuild Benchmark
+name: Zigbuild Benchmark (single runner)
 
-# A standalone benchmark of cross compiling every doup binary on a single runner with cargo-zigbuild,
-# to compare against the matrix build in ci-cd.yaml. see: https://github.com/rust-cross/cargo-zigbuild
+# A standalone benchmark of cross compiling every doup binary concurrently on a single big runner with
+# cargo-zigbuild, to compare against zigbuild-matrix.yaml & the native matrix build in ci-cd.yaml.
+# see: https://github.com/rust-cross/cargo-zigbuild
 on:
   workflow_dispatch:
 
@@ -11,7 +12,7 @@ env:
 jobs:
   build:
     name: Build all targets
-    runs-on: avrea-ubuntu-26.04-4-vcpu
+    runs-on: avrea-ubuntu-latest-32-vcpu
     steps:
       - name: ⬇️ Git Checkout
         uses: actions/checkout@v7
@@ -33,14 +34,14 @@ jobs:
       # Only the x86_64 linux binaries can run on this runner.
       - name: 🧪 Smoke Test Binaries
         run: |
-          ./target/zigbuild/x86_64-unknown-linux-gnu/release/doup --help
-          ./target/zigbuild/x86_64-unknown-linux-musl/release/doup --help
+          ./target/zigbuild/x86_64-unknown-linux-gnu/x86_64-unknown-linux-gnu/release/doup --help
+          ./target/zigbuild/x86_64-unknown-linux-musl/x86_64-unknown-linux-musl/release/doup --help
 
       - name: ⬆️ Upload Binaries
         uses: actions/upload-artifact@v7
         with:
           name: zigbuild-binaries
           path: |
-            ./target/zigbuild/*/release/doup
-            ./target/zigbuild/*/release/doup.exe
+            ./target/zigbuild/*/*/release/doup
+            ./target/zigbuild/*/*/release/doup.exe
           retention-days: 1
