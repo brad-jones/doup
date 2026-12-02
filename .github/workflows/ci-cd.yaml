@@ -10,11 +10,21 @@ env:
   CI: true
 
 jobs:
-  versions:
+  # Works out what this run is for. Normally a push to master is a candidate for a new release, in which
+  # case we build everything & (re)create the release PR. If instead the push is the merge of that release
+  # PR then we skip straight to publishing the artifacts that were built for the PR.
+  context:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      current: ${{ steps.current.outputs.version }}
-      next: ${{ steps.next.outputs.version }}
+      current: ${{ steps.context.outputs.current }}
+      next: ${{ steps.context.outputs.next }}
+      release: ${{ steps.context.outputs.release }}
+      pr-number: ${{ steps.context.outputs.pr-number }}
+      run-id: ${{ steps.context.outputs.run-id }}
+      version: ${{ steps.context.outputs.version }}
     steps:
       - name: ⬇️ Git Checkout
         uses: actions/checkout@v7
@@ -27,21 +37,16 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
-      - name: Get Current Version
-        id: current
-        run: |
-          version="$(convco version)"
-          echo "Current version: $version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Get Next Version
-        id: next
-        run: |
-          version="$(convco version --bump)"
-          echo "Next version: $version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: 🔍 Determine Versions & Release PR
+        id: context
+        run: task release:context
+        env:
+          SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   checks:
+    needs: [context]
+    if: needs.context.outputs.release != 'true'
     runs-on: avrea-ubuntu-26.04-4-vcpu
     env:
       RUSTC_WRAPPER: sccache
@@ -67,7 +72,7 @@ jobs:
         run: task test:unit
 
   build:
-    needs: [checks, versions]
+    needs: [context, checks]
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     env:
@@ -123,10 +128,10 @@ jobs:
 
       # Ensure that all artifacts that we build now have the next version number,
       # even if we decide not to release, at least we do not have to build again.
-      - name: 🔢 Bumping from ${{ needs.versions.outputs.current }} to ${{ needs.versions.outputs.next }}
+      - name: 🔢 Bumping from ${{ needs.context.outputs.current }} to ${{ needs.context.outputs.next }}
         run: task bump:version
         env:
-          VERSION: ${{ needs.versions.outputs.next }}
+          VERSION: ${{ needs.context.outputs.next }}
 
       - name: 🧪 Run Integration Tests
         run: task test:integration
@@ -145,7 +150,7 @@ jobs:
         with:
           name: ${{ matrix.target }}
           path: ./target/${{ matrix.target }}/release/doup${{ matrix.exeSuffix }}
-          retention-days: 1
+          retention-days: 7
 
       - name: 🏗️ Build WIT Contract
         run: task build:wit
@@ -156,7 +161,7 @@ jobs:
         with:
           name: wit
           path: ./target/doup-plugin.wasm
-          retention-days: 1
+          retention-days: 7
 
       - name: 🏗️ Build Plugins
         if: matrix.plugins
@@ -168,14 +173,78 @@ jobs:
         with:
           name: plugins
           path: ./target/wasm32-wasip3/release/*.wasm
-          retention-days: 1
+          retention-days: 7
 
-  release:
-    needs: [checks, versions, build]
-    if: needs.versions.outputs.current != needs.versions.outputs.next
+  # Opens (or updates) a PR proposing the next release. The PR is kept on a fixed branch so every
+  # subsequent push to master simply refreshes it, until the day it is merged.
+  release-pr:
+    needs: [context, checks, build]
+    if: github.ref == 'refs/heads/master' && needs.context.outputs.current != needs.context.outputs.next
     runs-on: avrea-ubuntu-26.04-4-vcpu
+    concurrency:
+      group: release-pr
+      cancel-in-progress: false
     permissions:
       contents: write
+      pull-requests: write
+    steps:
+      - name: ⬇️ Git Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Runs can queue behind each other, don't let an older run clobber a PR built from newer commits.
+      - name: 🕰️ Is this still the latest commit?
+        id: fresh
+        run: |
+          head="$(git ls-remote origin refs/heads/master | cut -f1)"
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "master has moved on to $head, skipping the release PR update"
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: ✨ Install pixi
+        if: steps.fresh.outputs.latest == 'true'
+        uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.85.0
+          activate-environment: true
+
+      # The PR body is the proposed release notes & ends with a hidden marker pointing to this run, that is
+      # how the release job later finds the artifacts that were built for the PR.
+      - name: 📝 Prepare Release
+        if: steps.fresh.outputs.latest == 'true'
+        run: task release:prepare
+        env:
+          VERSION: ${{ needs.context.outputs.next }}
+          RUN_ID: ${{ github.run_id }}
+          BODY_FILE: ${{ runner.temp }}/release-pr-body.md
+
+      - name: 🔀 Create or Update Release PR
+        if: steps.fresh.outputs.latest == 'true'
+        uses: peter-evans/create-pull-request@v8.1.3
+        with:
+          branch: release/next
+          base: master
+          title: "release: v${{ needs.context.outputs.next }}"
+          commit-message: "release: v${{ needs.context.outputs.next }}"
+          body-path: ${{ runner.temp }}/release-pr-body.md
+          delete-branch: true
+
+  # Runs when the release PR is merged, publishing exactly what was built for that PR.
+  release:
+    needs: [context]
+    if: needs.context.outputs.release == 'true'
+    runs-on: avrea-ubuntu-26.04-4-vcpu
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
       packages: write
       id-token: write
       attestations: write
@@ -183,8 +252,6 @@ jobs:
     steps:
       - name: ⬇️ Git Checkout
         uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
       - name: ✨ Install pixi
         uses: prefix-dev/setup-pixi@v0.11.3
@@ -192,10 +259,13 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
+      # Artifacts are downloaded from the run that built them for the release PR, not from this run.
       - name: ⬇️ Download Built Artifacts
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          run-id: ${{ needs.context.outputs.run-id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: 🏷️ Upload Attestations
         uses: actions/attest@v4
@@ -206,4 +276,5 @@ jobs:
         run: task release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.versions.outputs.next }}
+          VERSION: ${{ needs.context.outputs.version }}
+          PR_NUMBER: ${{ needs.context.outputs.pr-number }}

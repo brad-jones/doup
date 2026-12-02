@@ -4,14 +4,14 @@ treatMajorZeroAsStable: true
 types:
   - { type: feat, increment: Minor, section: Added, hidden: false }
   - { type: fix, increment: Patch, section: Fixed, hidden: false }
-  - { type: build, increment: None, section: Changed, hidden: false }
-  - { type: chore, increment: None, section: Changed, hidden: false }
-  - { type: ci, increment: None, section: Changed, hidden: false }
-  - { type: docs, increment: None, section: Changed, hidden: false }
-  - { type: style, increment: None, section: Changed, hidden: false }
-  - { type: refactor, increment: None, section: Changed, hidden: false }
-  - { type: perf, increment: None, section: Changed, hidden: false }
-  - { type: test, increment: None, section: Changed, hidden: false }
+  - { type: build, increment: Patch, section: Changed, hidden: false }
+  - { type: chore, increment: Patch, section: Changed, hidden: false }
+  - { type: ci, increment: Patch, section: Changed, hidden: false }
+  - { type: docs, increment: Patch, section: Changed, hidden: false }
+  - { type: style, increment: Patch, section: Changed, hidden: false }
+  - { type: refactor, increment: Patch, section: Changed, hidden: false }
+  - { type: perf, increment: Patch, section: Changed, hidden: false }
+  - { type: test, increment: Patch, section: Changed, hidden: false }
 
   # Special commit type for the automated commit that updates the CHANGELOG
   # & bumps version numbers in the crate manifests. Typically we might have

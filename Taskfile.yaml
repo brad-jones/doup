@@ -199,13 +199,36 @@ tasks:
     cmds:
       - bun {{.TASKFILE_DIR}}/scripts/bump-version.ts {{.VERSION}}
 
-  release:
-    desc: Performs the final release of doup, publishing all artifacts.
+  release:context:
+    desc: Determines the current & next versions and if the given commit is the merge of a release PR, writing the results to $GITHUB_OUTPUT.
+    deps:
+      - init:bun
+    requires:
+      vars:
+        - SHA
+    cmds:
+      - bun {{.TASKFILE_DIR}}/scripts/release-context.ts {{.SHA}}
+
+  release:prepare:
+    desc: Prepares the working tree for the release PR, bumping versions, regenerating the changelog & writing the PR body.
     deps:
       - init:bun
       - init:rustup
     requires:
       vars:
         - VERSION
+        - RUN_ID
+        - BODY_FILE
     cmds:
-      - bun {{.TASKFILE_DIR}}/scripts/release.ts {{.VERSION}}
+      - bun {{.TASKFILE_DIR}}/scripts/release-prepare.ts --run-id {{.RUN_ID}} --body-file {{.BODY_FILE}} {{.VERSION}}
+
+  release:
+    desc: Performs the final release of doup, publishing all artifacts. Runs after the release PR is merged.
+    deps:
+      - init:bun
+    requires:
+      vars:
+        - VERSION
+        - PR_NUMBER
+    cmds:
+      - bun {{.TASKFILE_DIR}}/scripts/release.ts {{.VERSION}} {{.PR_NUMBER}}
