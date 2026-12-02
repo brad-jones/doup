@@ -5,7 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-### [v0.1.3](https://github.com/brad-jones/doup/compare/v0.1.2...ca457917cb78d0d69879fc40f3b03402fabeebe6) (2026-12-02)
+### [v0.1.4](https://github.com/brad-jones/doup/compare/v0.1.3...6eae91cc63f57336ffe9f40bdd3b11f7c5156030) (2026-12-02)
+
+#### Fixed
+
+* ignore the release commit from changelogs
+([6eae91c](https://github.com/brad-jones/doup/commit/6eae91cc63f57336ffe9f40bdd3b11f7c5156030))
+
+### [v0.1.3](https://github.com/brad-jones/doup/compare/v0.1.2...v0.1.3) (2026-12-02)
 
 #### Fixed
 
@@ -15,6 +22,8 @@ in the changelog by default, which is what we are after.
 
 #### Changed
 
+* **release:** v0.1.3
+([3152eb6](https://github.com/brad-jones/doup/commit/3152eb6810ce26fa99cdbb5069100cdbaf601c80))
 * fix task file typo
 ([c7e9273](https://github.com/brad-jones/doup/commit/c7e9273b1347405f66928a38e0d7d1224dc6e899))
 * bump apm lock file
