@@ -32,6 +32,13 @@ export async function release(token: string, registry: string, version: string, 
     throw new Error(`The checked out commit does not contain version ${version}.`);
   }
 
+  // `uses: brad-jones/doup@<tag>` needs these at the root of the tagged commit, committed by the release PR.
+  for (const file of ["action.yml", "projects/action/dist/index.js"]) {
+    if (!(await Bun.file(path.join(import.meta.dir, "..", file)).exists())) {
+      throw new Error(`The checked out commit does not contain ${file}.`);
+    }
+  }
+
   console.log("\n--- Release Notes ---");
   console.log(releaseNotes);
   console.log("---\n");

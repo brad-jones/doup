@@ -2,6 +2,7 @@
 import { Crust } from "@crustjs/core";
 import { help, schema } from "@crustjs/extensions";
 import { $, Glob } from "bun";
+import { copyFile } from "node:fs/promises";
 import * as path from "node:path";
 import { Version } from "semver-cargo";
 import { z } from "zod";
@@ -74,10 +75,20 @@ export async function formatArtifacts(repo: string, runId: string, version: stri
   const wit: Row[] = [];
   const platformPlugins: Row[] = [];
   const ecosystemPlugins: Row[] = [];
+  const action: Row[] = [];
   for (const artifact of artifacts.toSorted((a, b) => a.name.localeCompare(b.name))) {
     switch (artifact.name) {
       case "wit":
         wit.push({ name: `doup:plugin@${version}`, location: "Github Container Registry", artifact: link(artifact) });
+        break;
+      case "action":
+        // Not published anywhere, the bundle & action.yml are committed to the release PR itself, which is
+        // what makes `brad-jones/doup@v<version>` resolvable once the PR is merged & tagged.
+        action.push({
+          name: `brad-jones/doup@v${version}`,
+          location: "Committed to the release PR",
+          artifact: link(artifact),
+        });
         break;
       case "plugins":
         for (const file of (await Array.fromAsync(new Glob("*.wasm").scan({ cwd: pluginsDir }))).toSorted()) {
@@ -109,10 +120,24 @@ export async function formatArtifacts(repo: string, runId: string, version: stri
     "",
     line(header),
     "| --- | --- | --- |",
-    ...[...binaries, ...wit, ...platformPlugins, ...ecosystemPlugins].map((_) => line({ ..._, name: `\`${_.name}\`` })),
+    ...[...binaries, ...action, ...wit, ...platformPlugins, ...ecosystemPlugins].map((_) =>
+      line({ ..._, name: `\`${_.name}\`` })
+    ),
     "",
     "<!-- doup-release-artifacts:end -->",
   ].join("\n");
+}
+
+/**
+ * The GitHub Action must live at the root of the repo for `uses: brad-jones/doup@<tag>` to find it.
+ * The bundle is already where action.yml expects it, in projects/action/dist, as downloaded from the build artifacts.
+ */
+export async function placeAction(actionDir: string, repoRoot: string) {
+  const bundle = path.join(actionDir, "dist/index.js");
+  if (!(await Bun.file(bundle).exists())) {
+    throw new Error(`The action bundle ${bundle} is missing, was the action artifact downloaded?`);
+  }
+  await copyFile(path.join(actionDir, "action.yml"), path.join(repoRoot, "action.yml"));
 }
 
 export async function prepareReleasePr(
@@ -125,6 +150,7 @@ export async function prepareReleasePr(
   // Bump the version numbers in the various manifests & regenerate the full changelog.
   // These changes are what gets committed to the release PR branch.
   await bumpVersion(version);
+  await placeAction(path.join(import.meta.dir, "../projects/action"), path.join(import.meta.dir, ".."));
   await Bun.write("CHANGELOG.md", unwrapListItems(await $`convco changelog -u ${version}`.text()));
 
   // Generate just the most recent version not the entire changelog, this
@@ -144,8 +170,8 @@ export async function prepareReleasePr(
 if (import.meta.main) {
   await new Crust(import.meta.file, {
     description: `
-      Prepares the working tree for the release PR, bumping versions, regenerating
-      the changelog & writing the PR body (the proposed release notes).
+      Prepares the working tree for the release PR, bumping versions, placing the GitHub Action
+      at the root of the repo, regenerating the changelog & writing the PR body (the proposed release notes).
     `,
   })
     .extend(help(), schema())

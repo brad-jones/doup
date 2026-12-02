@@ -23,6 +23,7 @@ tasks:
     desc: Install node_modules using Bun.
     sources:
       - package.json
+      - projects/action/package.json
     generates:
       - bun.lock
     cmds:
@@ -104,6 +105,7 @@ tasks:
     desc: Lint our code base to ensure we maintain decent quality.
     deps:
       - init:rustup
+      - init:bun
     env:
       CARGO_BUILD_WARNINGS: deny
     cmds:
@@ -112,6 +114,15 @@ tasks:
       - dprint check
       - cargo clippy
       - cargo doc --no-deps
+      - task: lint:action
+
+  lint:action:
+    desc: Type checks the GitHub Action.
+    deps:
+      - init:bun
+    dir: "{{.TASKFILE_DIR}}/projects/action"
+    cmds:
+      - bunx tsc --noEmit
 
   test:
     desc: Test our code base to ensure it works as we intend.
@@ -126,6 +137,15 @@ tasks:
     cmds:
       - cargo test --workspace --lib --bins
       - cargo test --workspace --doc
+      - task: test:action
+
+  test:action:
+    desc: Runs the unit tests of the GitHub Action.
+    deps:
+      - init:bun
+    dir: "{{.TASKFILE_DIR}}/projects/action"
+    cmds:
+      - bun test
 
   test:integration:
     desc: Runs the integration tests under each crate's tests/ dir, for a given target.
@@ -135,11 +155,12 @@ tasks:
       - cargo test --workspace --test '*' {{if .TARGET}}--target {{.TARGET}}{{end}}
 
   build:
-    desc: Build doup, the wit contract & it's plugins
+    desc: Build doup, the wit contract, it's plugins & the GitHub Action
     cmds:
       - task: build:cli
       - task: build:wit
       - task: build:plugins
+      - task: build:action
 
   build:cli:
     desc: Builds the doup CLI project for a given target
@@ -171,6 +192,16 @@ tasks:
       - init:rustup
     cmds:
       - bun {{.TASKFILE_DIR}}/scripts/build-plugins.ts
+
+  build:action:
+    desc: Bundles the GitHub Action into projects/action/dist.
+    summary: |
+      The bundle bakes in the version found in projects/action/package.json, so run this after `task bump:version`.
+      projects/action/dist is committed by the release PR, you should not need to commit it by hand.
+    deps:
+      - init:bun
+    cmds:
+      - bun {{.TASKFILE_DIR}}/projects/action/scripts/build.ts
 
   run:lock:
     desc: Runs the doup lock command

@@ -1,0 +1,19 @@
+{
+  "name": "doup-action",
+  "version": "0.1.7",
+  "private": true,
+  "description": "GitHub Action that downloads the matching version of doup & runs it.",
+  "type": "module",
+  "dependencies": {
+    "@actions/core": "^3.0.1",
+    "@actions/tool-cache": "^4.0.0"
+  },
+  "devDependencies": {
+    "@crustjs/core": "^0.6.1",
+    "@crustjs/extensions": "^0.6.1",
+    "@types/bun": "^1.4.4",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,4 +1,7 @@
 {
+  "workspaces": [
+    "projects/action"
+  ],
   "dependencies": {
     "@crustjs/core": "^0.6.1",
     "@crustjs/extensions": "^0.6.1",

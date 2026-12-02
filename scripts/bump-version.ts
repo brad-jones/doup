@@ -36,14 +36,22 @@ export async function bumpVersion(version: string) {
   await Bun.write(witPath, witUpdated);
   console.log(`Bumped ${witPath}`);
 
-  // Refresh workspace member versions in Cargo.lock without touching third party deps.
+  // The GitHub Action is versioned with doup, it downloads the doup release with the same version as it's own.
+  const actionPath = path.join(import.meta.dir, "../projects/action/package.json");
+  const action = await Bun.file(actionPath).json();
+  action.version = version;
+  await Bun.write(actionPath, `${JSON.stringify(action, null, 2)}\n`);
+  console.log(`Bumped ${actionPath}`);
+
+  // Refresh workspace member versions in Cargo.lock & bun.lock without touching third party deps.
   await $`cargo update --workspace`;
+  await $`bun install`;
 }
 
 if (import.meta.main) {
   await new Crust(import.meta.file, {
     description: `
-    Bumps all workspace packages (including the WIT contract)
+    Bumps all workspace packages (including the WIT contract & the GitHub Action)
     to the given version number, typically generated with convco.
   `,
   })

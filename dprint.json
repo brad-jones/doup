@@ -33,6 +33,7 @@
     "**/.task",
     "**/apm_modules",
     "pixi.lock",
+    "projects/action/dist",
     "bun.lock",
     "apm.lock.yaml",
     "CHANGELOG.md",

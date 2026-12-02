@@ -13,17 +13,6 @@ jobs:
   update:
     runs-on: ubuntu-latest
     steps:
-      - name: 📦 Download and Install Doup
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download \
-            --repo ${{ github.repository }} \
-            -p doup_x86_64-unknown-linux-gnu.gz -O - \
-            | gunzip -c > ./doup
-          chmod +x ./doup
-          sudo mv ./doup /usr/local/bin/doup
-
       - name: 🔑 Authenticate as Github App
         uses: actions/create-github-app-token@v3
         id: app-token
@@ -32,11 +21,7 @@ jobs:
           private-key: ${{ secrets.RENOVATE_PRIVATE_KEY }}
 
       - name: 🚀 Update Dependencies with Doup
-        run: doup update
-        env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-          DOUP_BOT_GIT_BACKEND: grit
-          DOUP_BOT_AUTH__HTTPS__USER: x-access-token
-          DOUP_BOT_AUTH__HTTPS__PASS: ${env:GITHUB_TOKEN}
-          DOUP_BOT_REPO_ENV__0: GITHUB_TOKEN
-          DOUP_BOT_REPOS__0__ORIGIN: https://github.com/${{ github.repository }}.git
+        uses: brad-jones/doup@v0.2.0
+        with:
+          gitBackend: grit
+          token: ${{ steps.app-token.outputs.token }}

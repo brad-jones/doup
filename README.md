@@ -23,6 +23,61 @@ the project.
 
 The obvious intention is to eventually completely replace this with a full-fledged dependency updater bot.
 
+## Using the GitHub Action
+
+The easiest way to run doup against your repo is with the GitHub Action. The version of the action is the version of
+doup, `brad-jones/doup@v1.2.3` downloads & runs doup `v1.2.3`.
+
+```yaml
+name: Update Dependencies
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: 0 4 * * *
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🔑 Authenticate as Github App
+        uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ secrets.RENOVATE_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_PRIVATE_KEY }}
+
+      - name: 🚀 Update Dependencies with Doup
+        uses: brad-jones/doup@v1.2.3
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+```
+
+Use a GitHub App token (or a PAT) rather than the default `github.token`, as pull requests opened with the default token
+do not trigger your other workflows. The token needs permission to push branches & manage pull requests.
+
+| Input        | Default               | Description                                                                         |
+| ------------ | --------------------- | ----------------------------------------------------------------------------------- |
+| `token`      | `${{ github.token }}` | Exported as `GITHUB_TOKEN`, used to clone the repo & manage pull requests.          |
+| `args`       | `update`              | The arguments passed to doup, eg: `update --dry-run`. Any doup command can be run.  |
+| `gitBackend` | _(doup's default)_    | The git implementation, `git_cli` or `grit`.                                        |
+| `version`    | _(the action ref)_    | Download this version of doup instead of the one matching the action's own version. |
+
+Only Linux runners (x86_64 & aarch64) are supported.
+
+Out of the box doup is configured to update the repo the workflow runs in, by setting these env vars, which you can
+override by setting them yourself, eg: with the `env:` of the step (see `schemas/bot.schema.json`):
+
+```sh
+DOUP_BOT_AUTH__HTTPS__USER=x-access-token
+DOUP_BOT_AUTH__HTTPS__PASS=${env:GITHUB_TOKEN}
+DOUP_BOT_REPO_ENV__0=GITHUB_TOKEN
+DOUP_BOT_REPOS__0__ORIGIN=https://github.com/<owner>/<repo>.git
+```
+
+`DOUP_BOT_REPOS__0__ORIGIN` is not set if you provide your own repos, with other `DOUP_BOT_REPOS__*` env vars or a
+`doupbot.yaml` file.
+
 ## Trying out a config locally
 
 `doup update --local [DIR]` runs doup against the repo you have checked out (DIR defaults to the current dir), rather
