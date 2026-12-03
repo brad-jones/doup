@@ -11,7 +11,6 @@ jobs:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     env:
-      MBX_CACHE_DIR: ${{ runner.temp }}/mbx
       TARGET: ${{ matrix.target }}
     strategy:
       fail-fast: false
@@ -39,6 +38,11 @@ jobs:
       #  with:
       #    save-on-workflow-dispatch: true
       #    cache-key: ${{ matrix.target }}
+
+      # The `runner` context is unavailable in job-level `env`, so export it from a step.
+      - name: 📁 Set mbx cache dir
+        shell: bash
+        run: echo "MBX_CACHE_DIR=${{ runner.temp }}/mbx" >> "$GITHUB_ENV"
 
       - uses: actions/cache@v6
         with:
