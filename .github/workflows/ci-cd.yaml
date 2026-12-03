@@ -70,6 +70,11 @@ jobs:
           restore-keys: |
             mbx-x86_64-unknown-linux-gnu-
 
+      - name: 🧹 Run mbx Garbage Collection
+        uses: gacts/run-and-post-run@v1
+        with:
+          post: mbx gc --max-size 3GiB
+
       - name: 👮 Lint Code Base
         run: task lint
 
@@ -118,6 +123,11 @@ jobs:
           key: mbx-${{ matrix.target }}-${{ github.sha }}
           restore-keys: |
             mbx-${{ matrix.target }}-
+
+      - name: 🧹 Run mbx Garbage Collection
+        uses: gacts/run-and-post-run@v1
+        with:
+          post: mbx gc --max-size 3GiB
 
       # Ensure that all artifacts that we build now have the next version number,
       # even if we decide not to release, at least we do not have to build again.
