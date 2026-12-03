@@ -35,6 +35,8 @@ jobs:
           activate-environment: true
 
       - uses: jdx/mr-boxington-action@v1
+        with:
+          save-on-workflow-dispatch: true
 
       - name: 🧰 Install musl-tools
         if: endsWith(matrix.target, '-musl')
