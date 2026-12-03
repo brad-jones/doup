@@ -11,8 +11,6 @@ env:
 jobs:
   lint:
     runs-on: avrea-ubuntu-26.04-4-vcpu
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       # Full history so cog can walk the PR's commits (the default shallow
       # clone only contains GitHub's synthetic merge commit).
@@ -27,10 +25,17 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
-      - name: 💾 Install sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: 📁 Set mbx cache dir
+        run: echo "MBX_CACHE_DIR=${{ runner.temp }}/mbx" >> "$GITHUB_ENV"
+        shell: bash
+
+      - name: 💾 Cache Rust compilation with mbx
+        uses: actions/cache@v6
         with:
-          version: "v0.19.0"
+          path: ${{ runner.temp }}/mbx
+          key: mbx-x86_64-unknown-linux-gnu-${{ github.sha }}
+          restore-keys: |
+            mbx-x86_64-unknown-linux-gnu-
 
       - name: 👮 Lint Code Base
         run: task lint
@@ -39,8 +44,6 @@ jobs:
 
   test-unit:
     runs-on: avrea-ubuntu-26.04-4-vcpu
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - name: ⬇️ Git Checkout
         uses: actions/checkout@v7
@@ -51,18 +54,23 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
-      - name: 💾 Install sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: 📁 Set mbx cache dir
+        run: echo "MBX_CACHE_DIR=${{ runner.temp }}/mbx" >> "$GITHUB_ENV"
+        shell: bash
+
+      - name: 💾 Cache Rust compilation with mbx
+        uses: actions/cache@v6
         with:
-          version: "v0.19.0"
+          path: ${{ runner.temp }}/mbx
+          key: mbx-x86_64-unknown-linux-gnu-${{ github.sha }}
+          restore-keys: |
+            mbx-x86_64-unknown-linux-gnu-
 
       - name: 🧪 Run Unit Tests
         run: task test:unit
 
   test-integration:
     runs-on: ${{ matrix.os }}
-    env:
-      RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
       matrix:
@@ -89,27 +97,17 @@ jobs:
         if: endsWith(matrix.target, '-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - name: 💾 Install sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.19.0"
-
-      # On Github hosted runners we avoid the built-in GHA caching offered by
-      # sccache as it runs into rate limits. Instead we configure sscache to
-      # work against a local dir and then actions/cache to cache that dir.
-      # see: https://github.com/Mozilla-Actions/sccache-action/issues/50
-      - name: 📁 Configure local sccache dir
-        if: ${{ !startsWith(matrix.os, 'avrea-') }}
+      - name: 📁 Set mbx cache dir
+        run: echo "MBX_CACHE_DIR=${{ runner.temp }}/mbx" >> "$GITHUB_ENV"
         shell: bash
-        run: echo "SCCACHE_DIR=${{ github.workspace }}/.sccache" >> "$GITHUB_ENV"
 
-      - name: 💾 Cache sccache
-        if: ${{ !startsWith(matrix.os, 'avrea-') }}
+      - name: 💾 Cache Rust compilation with mbx
         uses: actions/cache@v6
         with:
-          path: ${{ github.workspace }}/.sccache
-          key: sccache-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: sccache-${{ matrix.target }}-
+          path: ${{ runner.temp }}/mbx
+          key: mbx-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: |
+            mbx-${{ matrix.target }}-
 
       - name: 🧪 Run Integration Tests
         run: task test:integration

@@ -13,7 +13,7 @@ export async function buildPlugins(target: string, release: boolean) {
       Bun.TOML.parse(await Bun.file(manifestPath).text()),
     );
 
-    const args = ["cargo", "build", "-p", name, "--target", target];
+    const args = ["mbx", "build", "-p", name, "--target", target];
     if (release) args.push("--release");
     console.log(args.join(" "));
 

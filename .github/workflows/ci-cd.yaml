@@ -2,9 +2,9 @@ name: CI/CD
 
 on:
   workflow_dispatch:
-  #push:
-  #  branches:
-  #    - master
+  push:
+    branches:
+      - master
 
 env:
   CI: true
@@ -48,8 +48,6 @@ jobs:
     needs: [context]
     if: needs.context.outputs.release != 'true'
     runs-on: avrea-ubuntu-26.04-4-vcpu
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - name: ⬇️ Git Checkout
         uses: actions/checkout@v7
@@ -60,10 +58,17 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
-      - name: 💾 Install sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: 📁 Set mbx cache dir
+        run: echo "MBX_CACHE_DIR=${{ runner.temp }}/mbx" >> "$GITHUB_ENV"
+        shell: bash
+
+      - name: 💾 Cache Rust compilation with mbx
+        uses: actions/cache@v6
         with:
-          version: "v0.19.0"
+          path: ${{ runner.temp }}/mbx
+          key: mbx-x86_64-unknown-linux-gnu-${{ github.sha }}
+          restore-keys: |
+            mbx-x86_64-unknown-linux-gnu-
 
       - name: 👮 Lint Code Base
         run: task lint
@@ -76,8 +81,6 @@ jobs:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     env:
-      # sccache is skipped on Windows, see the note on the install step below.
-      RUSTC_WRAPPER: ${{ !contains(matrix.target, 'windows') && 'sccache' || '' }}
       TARGET: ${{ matrix.target }}
     strategy:
       fail-fast: false
@@ -89,7 +92,6 @@ jobs:
           - { target: aarch64-unknown-linux-musl, os: avrea-ubuntu-26.04-arm-4-vcpu, exeSuffix: "", extra: false }
           - { target: x86_64-pc-windows-msvc, os: avrea-windows-2025-4-vcpu, exeSuffix: ".exe", extra: false }
           - { target: aarch64-pc-windows-msvc, os: windows-11-arm, exeSuffix: ".exe", extra: false }
-          - { target: x86_64-apple-darwin, os: macos-15-intel, exeSuffix: "", extra: false }
           - { target: aarch64-apple-darwin, os: avrea-macos-26-8-vcpu, exeSuffix: "", extra: false }
     steps:
       - name: ⬇️ Git Checkout
@@ -105,31 +107,17 @@ jobs:
         if: endsWith(matrix.target, '-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      # Windows is excluded as the doup-plugin-host crate's rustc command line exceeds the 32,767 char
-      # CreateProcess limit. Cargo normally falls back to a response file when that happens, but it can't
-      # when sccache is the one spawning rustc: "sccache: caused by: The filename or extension is too long. (os error 206)"
-      - name: 💾 Install sccache
-        if: ${{ !contains(matrix.target, 'windows') }}
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.19.0"
-
-      # On Github hosted runners we avoid the built-in GHA caching offered by
-      # sccache as it runs into rate limits. Instead we configure sscache to
-      # work against a local dir and then actions/cache to cache that dir.
-      # see: https://github.com/Mozilla-Actions/sccache-action/issues/50
-      - name: 📁 Configure local sccache dir
-        if: ${{ !startsWith(matrix.os, 'avrea-') }}
+      - name: 📁 Set mbx cache dir
+        run: echo "MBX_CACHE_DIR=${{ runner.temp }}/mbx" >> "$GITHUB_ENV"
         shell: bash
-        run: echo "SCCACHE_DIR=${{ github.workspace }}/.sccache" >> "$GITHUB_ENV"
 
-      - name: 💾 Cache sccache
-        if: ${{ !startsWith(matrix.os, 'avrea-') }}
+      - name: 💾 Cache Rust compilation with mbx
         uses: actions/cache@v6
         with:
-          path: ${{ github.workspace }}/.sccache
-          key: sccache-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: sccache-${{ matrix.target }}-
+          path: ${{ runner.temp }}/mbx
+          key: mbx-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: |
+            mbx-${{ matrix.target }}-
 
       # Ensure that all artifacts that we build now have the next version number,
       # even if we decide not to release, at least we do not have to build again.
@@ -199,7 +187,7 @@ jobs:
   release-prepare:
     needs: [context, checks, build]
     if: github.ref == 'refs/heads/master' && needs.context.outputs.current != needs.context.outputs.next
-    runs-on: avrea-ubuntu-26.04-4-vcpu
+    runs-on: ubuntu-latest
     concurrency:
       group: release-prepare
       cancel-in-progress: false
@@ -276,7 +264,7 @@ jobs:
   release:
     needs: [context]
     if: needs.context.outputs.release == 'true'
-    runs-on: avrea-ubuntu-26.04-4-vcpu
+    runs-on: ubuntu-latest
     concurrency:
       group: release
       cancel-in-progress: false

@@ -44,7 +44,7 @@ export async function bumpVersion(version: string) {
   console.log(`Bumped ${actionPath}`);
 
   // Refresh workspace member versions in Cargo.lock & bun.lock without touching third party deps.
-  await $`cargo update --workspace`;
+  await $`mbx update --workspace`;
   await $`bun install`;
 }
 

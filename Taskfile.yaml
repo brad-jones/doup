@@ -112,8 +112,8 @@ tasks:
       # COMMIT_RANGE (eg: base..head) is set in CI to only check the PR's commits.
       - convco check {{.COMMIT_RANGE}}
       - dprint check
-      - cargo clippy
-      - cargo doc --no-deps
+      - mbx clippy
+      - mbx doc --no-deps
       - task: lint:action
 
   lint:action:
@@ -135,8 +135,8 @@ tasks:
     deps:
       - init:rustup
     cmds:
-      - cargo test --workspace --lib --bins
-      - cargo test --workspace --doc
+      - mbx test --workspace --lib --bins
+      - mbx test --workspace --doc
       - task: test:action
 
   test:action:
@@ -152,7 +152,7 @@ tasks:
     deps:
       - init:rustup
     cmds:
-      - cargo test --workspace --test '*' {{if .TARGET}}--target {{.TARGET}}{{end}}
+      - mbx test --workspace --test '*' {{if .TARGET}}--target {{.TARGET}}{{end}}
 
   build:
     desc: Build doup, the wit contract, it's plugins & the GitHub Action
