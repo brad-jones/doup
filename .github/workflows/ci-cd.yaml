@@ -129,6 +129,9 @@ jobs:
         with:
           post: mbx gc --max-size 3GiB
 
+      - name: 🩺 Run mbx Doctor
+        run: mbx doctor
+
       # Ensure that all artifacts that we build now have the next version number,
       # even if we decide not to release, at least we do not have to build again.
       - name: 🔢 Bumping from ${{ needs.context.outputs.current }} to ${{ needs.context.outputs.next }}
