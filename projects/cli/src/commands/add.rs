@@ -6,6 +6,6 @@ use clap::Args;
 pub struct AddArgs {}
 
 pub async fn add(_args: AddArgs) -> Result<()> {
-  println!("TODO 1");
+  println!("TODO 2");
   todo!()
 }
