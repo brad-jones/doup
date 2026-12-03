@@ -33,9 +33,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/mbx
-          key: mbx-x86_64-unknown-linux-gnu-${{ github.sha }}
+          key: mbx-lint-${{ github.sha }}
           restore-keys: |
-            mbx-x86_64-unknown-linux-gnu-
+            mbx-lint-
 
       - name: 🧹 Run mbx Garbage Collection
         uses: gacts/run-and-post-run@v1
@@ -67,9 +67,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/mbx
-          key: mbx-x86_64-unknown-linux-gnu-${{ github.sha }}
+          key: mbx-unit-${{ github.sha }}
           restore-keys: |
-            mbx-x86_64-unknown-linux-gnu-
+            mbx-unit-
 
       - name: 🧹 Run mbx Garbage Collection
         uses: gacts/run-and-post-run@v1
@@ -115,9 +115,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/mbx
-          key: mbx-${{ matrix.target }}-${{ github.sha }}
+          key: mbx-integration-${{ matrix.target }}-${{ github.sha }}
           restore-keys: |
-            mbx-${{ matrix.target }}-
+            mbx-integration-${{ matrix.target }}-
 
       - name: 🧹 Run mbx Garbage Collection
         uses: gacts/run-and-post-run@v1

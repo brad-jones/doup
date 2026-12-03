@@ -66,9 +66,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/mbx
-          key: mbx-x86_64-unknown-linux-gnu-${{ github.sha }}
+          key: mbx-checks-${{ github.sha }}
           restore-keys: |
-            mbx-x86_64-unknown-linux-gnu-
+            mbx-checks-
 
       - name: 🧹 Run mbx Garbage Collection
         uses: gacts/run-and-post-run@v1
