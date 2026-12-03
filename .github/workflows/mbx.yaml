@@ -11,6 +11,7 @@ jobs:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     env:
+      MBX_CACHE_DIR: ${{ runner.temp }}/mbx
       TARGET: ${{ matrix.target }}
     strategy:
       fail-fast: false
@@ -34,10 +35,17 @@ jobs:
           pixi-version: v0.85.0
           activate-environment: true
 
-      - uses: jdx/mr-boxington-action@v1
+      #- uses: jdx/mr-boxington-action@v1
+      #  with:
+      #    save-on-workflow-dispatch: true
+      #    cache-key: ${{ matrix.target }}
+
+      - uses: actions/cache@v6
         with:
-          save-on-workflow-dispatch: true
-          cache-key: ${{ matrix.target }}
+          path: ${{ runner.temp }}/mbx
+          key: mbx-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: |
+            mbx-${{ matrix.target }}-
 
       - name: 🧰 Install musl-tools
         if: endsWith(matrix.target, '-musl')
