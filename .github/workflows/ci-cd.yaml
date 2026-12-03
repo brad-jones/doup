@@ -2,9 +2,9 @@ name: CI/CD
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
+  #push:
+  #  branches:
+  #    - master
 
 env:
   CI: true

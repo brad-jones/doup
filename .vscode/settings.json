@@ -44,6 +44,17 @@
   "rust-analyzer.inlayHints.implicitDrops.enable": false,
   // Run clippy instead of `cargo check` on save so editor diagnostics match `task lint`.
   "rust-analyzer.check.command": "clippy",
+  // Run the editor's clippy check through mbx via the repo's cargo shim (scripts/cargo). Set here rather than by
+  // `mbx setup`, whose user-level override rust-analyzer rejects with `unexpected field` and which drops clippy.
+  "rust-analyzer.check.overrideCommand": [
+    "${workspaceFolder}/scripts/cargo",
+    "clippy",
+    "--workspace",
+    "--all-targets",
+    "--target-dir",
+    "target/rust-analyzer",
+    "--message-format=json"
+  ],
   "rust-analyzer.testExplorer": false,
   "rust-analyzer.cargo.targetDir": true
 }
