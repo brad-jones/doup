@@ -8,6 +8,14 @@ on:
 
 env:
   CI: true
+  # mbx's automatic collection runs in the background part way through a job, using budgets scaled to the runner's
+  # (small) disk. That evicts objects that later steps of the same job still need. Instead each job collects once,
+  # at the end, just before its cache is saved.
+  MBX_GC_AUTO: "0"
+  # The managed target dir must survive that collection, it's what lets Cargo skip a warm build entirely. The default
+  # budget (10% of the disk, min 10GiB) is smaller than the target dir of x86_64-unknown-linux-gnu (test + release +
+  # wasm plugins) & x86_64-pc-windows-msvc (pdbs), which was being deleted before every cache save.
+  MBX_TARGET_MAX_SIZE: 20GiB
 
 jobs:
   # Works out what this run is for. Normally a push to master is a candidate for a new release, in which
