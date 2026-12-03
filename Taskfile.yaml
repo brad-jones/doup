@@ -167,7 +167,7 @@ tasks:
     deps:
       - init:rustup
     cmds:
-      - cargo build -p doup-cli --release {{if .TARGET}}--target {{.TARGET}}{{end}}
+      - mbx build -p doup-cli --release {{if .TARGET}}--target {{.TARGET}}{{end}}
 
   build:wit:
     desc: Builds the doup plugin WIT package into a wasm file.

@@ -58,6 +58,15 @@ jobs:
       - name: 🏗️ Build CLI
         run: task build:cli
 
+      - name: 🔍 mbx diagnostics
+        if: always()
+        shell: bash
+        run: |
+          mbx cache dir
+          mbx doctor || true
+          mbx cache stats || true
+          ls -la "$MBX_CACHE_DIR" || echo "MBX_CACHE_DIR was never created, so mbx was bypassed"
+
       - name: 🧪 Smoke Test Binary
         run: ./target/${{ matrix.target }}/release/doup${{ matrix.exeSuffix }} --help
 
