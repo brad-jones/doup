@@ -78,6 +78,24 @@ DOUP_BOT_REPOS__0__ORIGIN=https://github.com/<owner>/<repo>.git
 `DOUP_BOT_REPOS__0__ORIGIN` is not set if you provide your own repos, with other `DOUP_BOT_REPOS__*` env vars or a
 `doupbot.yaml` file.
 
+## Logging
+
+Logs are written to stderr. Each level has a purpose:
+
+| Level | Shows                                                                                     |
+| ----- | ----------------------------------------------------------------------------------------- |
+| INFO  | What is happening: milestones & outcomes (cloned, planned, update available, PR opened).  |
+| DEBUG | Decisions & per item detail: plugins loaded, branches inspected, plugin container output. |
+| TRACE | High volume noise, eg: periodic download progress.                                        |
+
+`-v` shows DEBUG & `-vv` TRACE logs of doup's own crates, `-q` only warnings & `-qq` only errors. Third party crates
+(TLS, wasmtime, docker, ...) stay at warnings unless `-vvv` (debug) or `-vvvv` (trace) is given, which is extremely
+noisy.
+
+`DOUP_LOG` overrides the flags. A bare level, eg: `DOUP_LOG=debug`, is the same as `-v`. For anything more precise use
+[`EnvFilter` directives](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html), eg:
+`DOUP_LOG=doup_core=trace,rustls=debug,warn`.
+
 ## Trying out a config locally
 
 `doup update --local [DIR]` runs doup against the repo you have checked out (DIR defaults to the current dir), rather

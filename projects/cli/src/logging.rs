@@ -5,6 +5,7 @@
 
 use clap::{ArgAction, Args, ValueEnum};
 use std::io::IsTerminal;
+use tracing::level_filters::LevelFilter;
 use tracing_indicatif::IndicatifLayer;
 use tracing_indicatif::filter::{IndicatifFilter, hide_indicatif_span_fields};
 use tracing_subscriber::fmt::format::DefaultFields;
@@ -12,10 +13,12 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer, fmt};
 
-/// Overrides the log filter entirely, using `tracing_subscriber`'s `EnvFilter` syntax, eg: `doup_core=trace,info`.
+/// Overrides the log filter entirely. A bare level, eg: `debug`, acts like `-v` & only applies to doup's own crates,
+/// anything else is `tracing_subscriber`'s `EnvFilter` syntax, eg: `doup_core=trace,rustls=debug,warn`.
 pub const LOG_ENV: &str = "DOUP_LOG";
 
-/// The crates whose logs are shown at the chosen verbosity, every other crate only logs warnings & errors.
+/// The crates whose logs are shown at the chosen verbosity, every other crate only logs warnings & errors, unless
+/// `-vvv` is given.
 const CRATES: &[&str] = &["doup", "doup_core", "doup_config", "doup_git", "doup_plugin_host", "wasm_pkg_client"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -30,7 +33,8 @@ pub enum LogFormat {
 
 #[derive(Debug, Args)]
 pub struct LogArgs {
-  /// Log more: -v for debug & -vv for trace logs. Ignored when DOUP_LOG is set.
+  /// Log more: -v for debug & -vv for trace logs. -vvv & -vvvv also enable the (very noisy) logs of third party crates
+  /// at debug & trace. Ignored when DOUP_LOG is set.
   #[arg(short, long, action = ArgAction::Count, global = true, conflicts_with = "quiet")]
   verbose: u8,
 
@@ -46,22 +50,37 @@ pub struct LogArgs {
 impl LogArgs {
   /// The default filter for the chosen verbosity.
   fn filter(&self) -> String {
-    let level = match (self.verbose, self.quiet) {
-      (0, 0) => "info",
-      (1, _) => "debug",
-      (_, 0) => "trace",
-      (_, 1) => "warn",
-      _ => "error",
+    let (doup, others) = match (self.verbose, self.quiet) {
+      (0, 0) => (LevelFilter::INFO, LevelFilter::WARN),
+      (1, _) => (LevelFilter::DEBUG, LevelFilter::WARN),
+      (2, _) => (LevelFilter::TRACE, LevelFilter::WARN),
+      (3, _) => (LevelFilter::TRACE, LevelFilter::DEBUG),
+      (_, 0) => (LevelFilter::TRACE, LevelFilter::TRACE),
+      (_, 1) => (LevelFilter::WARN, LevelFilter::WARN),
+      _ => (LevelFilter::ERROR, LevelFilter::ERROR),
     };
-    let crates = CRATES.iter().map(|name| format!("{name}={level}"));
-    std::iter::once("warn".to_string()).chain(crates).collect::<Vec<_>>().join(",")
+    scoped_filter(doup, others)
+  }
+}
+
+/// Shows `doup` level logs of doup's crates & `others` level logs of every other crate.
+fn scoped_filter(doup: LevelFilter, others: LevelFilter) -> String {
+  let crates = CRATES.iter().map(|name| format!("{name}={doup}"));
+  std::iter::once(others.to_string()).chain(crates).collect::<Vec<_>>().join(",")
+}
+
+/// The directives to filter logs with for the given [`LOG_ENV`] value.
+fn env_directives(value: &str) -> String {
+  match value.trim().parse::<LevelFilter>() {
+    Ok(level) => scoped_filter(level, level.min(LevelFilter::WARN)),
+    Err(_) => value.to_owned(),
   }
 }
 
 /// Installs the global subscriber, using the filter in [`LOG_ENV`] when set & valid.
 pub fn init(args: &LogArgs) {
   let (filter, invalid_env) = match std::env::var(LOG_ENV) {
-    Ok(directives) => match EnvFilter::try_new(&directives) {
+    Ok(value) => match EnvFilter::try_new(env_directives(&value)) {
       Ok(filter) => (filter, None),
       Err(err) => (EnvFilter::new(args.filter()), Some(err)),
     },
@@ -111,10 +130,30 @@ mod tests {
       "warn,doup=info,doup_core=info,doup_config=info,doup_git=info,doup_plugin_host=info,wasm_pkg_client=info"
     );
     assert!(filter(&["-v"]).contains("doup_core=debug"));
-    assert!(filter(&["-vvv"]).contains("doup_core=trace"));
+    assert!(filter(&["-vv"]).contains("doup_core=trace"));
     assert!(filter(&["-q"]).contains("doup_core=warn"));
     assert!(filter(&["-qqq"]).contains("doup_core=error"));
     assert!(filter(&["-v"]).starts_with("warn,"));
+    assert!(filter(&["-vv"]).starts_with("warn,"));
+  }
+
+  #[test]
+  fn third_party_crates_are_only_verbose_from_three_vs() {
+    assert!(filter(&["-vvv"]).starts_with("debug,doup=trace"));
+    assert!(filter(&["-vvvv"]).starts_with("trace,doup=trace"));
+    assert!(filter(&["-qq"]).starts_with("error,"));
+  }
+
+  #[test]
+  fn a_bare_level_in_the_environment_only_applies_to_doups_crates() {
+    assert_eq!(env_directives("debug"), filter(&["-v"]));
+    assert_eq!(env_directives(" TRACE "), filter(&["-vv"]));
+    assert!(env_directives("error").starts_with("error,"));
+  }
+
+  #[test]
+  fn directives_in_the_environment_are_used_as_they_are() {
+    assert_eq!(env_directives("doup_core=trace,rustls=debug,warn"), "doup_core=trace,rustls=debug,warn");
   }
 
   #[test]

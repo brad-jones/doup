@@ -2,11 +2,11 @@
 //! & always as throttled log events, so that JSON logs & CI output show it too.
 
 use std::time::{Duration, Instant};
-use tracing::{Span, debug, info};
+use tracing::{Span, info, trace};
 use tracing_indicatif::span_ext::IndicatifSpanExt;
 use tracing_indicatif::style::ProgressStyle;
 
-/// How often a `debug` event reports progress.
+/// How often a `trace` event reports progress.
 const LOG_EVERY: Duration = Duration::from_secs(1);
 
 /// For downloads whose size is known, ie: those in a lock file.
@@ -66,9 +66,9 @@ impl DownloadProgress {
       self.logged = Instant::now();
       match self.total {
         Some(total) => {
-          debug!(parent: &self.span, done = self.done, total, percent = self.done * 100 / total.max(1), "downloading")
+          trace!(parent: &self.span, done = self.done, total, percent = self.done * 100 / total.max(1), "downloading")
         }
-        None => debug!(parent: &self.span, done = self.done, "downloading"),
+        None => trace!(parent: &self.span, done = self.done, "downloading"),
       }
     }
   }
