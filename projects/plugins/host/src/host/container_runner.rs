@@ -12,6 +12,7 @@ use testcontainers::core::wait::ExitWaitStrategy;
 use testcontainers::core::{AccessMode, Mount, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+use tracing::debug;
 
 /// Where the guest's workspace is mounted inside the container.
 const WORKSPACE_DIR: &str = "/workspace";
@@ -72,7 +73,11 @@ pub enum ContainerPolicy {
   Denied,
 
   /// Containers may be run, with these host directories mounted into them.
-  Allowed(ContainerMounts),
+  Allowed {
+    /// The name of the plugin running the containers, attached to the log output of each one.
+    plugin: String,
+    mounts: ContainerMounts,
+  },
 }
 
 /// The host directories mounted into every container a guest runs.
@@ -98,14 +103,14 @@ pub struct ContainerMounts {
 
 /// Runs `request` to completion, as permitted by `policy`.
 pub async fn run(policy: &ContainerPolicy, request: RunRequest) -> Result<RunOutput, ContainerError> {
-  let ContainerPolicy::Allowed(mounts) = policy else {
+  let ContainerPolicy::Allowed { plugin, mounts } = policy else {
     return Err(ContainerError::NotPermitted);
   };
   if request.command.is_empty() {
     return Err(ContainerError::EmptyCommand);
   }
 
-  let container = start(mounts, &request).await.map_err(runtime_error(&request, "run"))?;
+  let container = start(plugin, mounts, &request).await.map_err(runtime_error(&request, "run"))?;
   let output = collect(&container, &request).await;
   if let Err(err) = container.rm().await {
     eprintln!("warning: failed to remove container for {}: {err}", request.image);
@@ -115,6 +120,7 @@ pub async fn run(policy: &ContainerPolicy, request: RunRequest) -> Result<RunOut
 
 /// Creates & starts the container, returning once its command has exited.
 async fn start(
+  plugin: &str,
   mounts: &ContainerMounts,
   request: &RunRequest,
 ) -> testcontainers::core::error::Result<ContainerAsync<GenericImage>> {
@@ -124,7 +130,7 @@ async fn start(
     image = image.with_entrypoint(entrypoint);
   }
 
-  let prefix = format!("[{}]", request.image);
+  let (plugin, log_image) = (plugin.to_owned(), request.image.clone());
   let mut container = image
     .with_cmd(&request.command)
     .with_working_dir(request.working_dir.as_deref().unwrap_or(WORKSPACE_DIR))
@@ -133,7 +139,7 @@ async fn start(
     .with_mount(Mount::bind_mount(path_str(&mounts.cache), CACHE_DIR))
     .with_label("dev.doup.managed", "true")
     .with_startup_timeout(RUN_TIMEOUT)
-    .with_log_consumer(move |frame: &LogFrame| stream_log(&prefix, frame));
+    .with_log_consumer(move |frame: &LogFrame| stream_log(&plugin, &log_image, frame));
   for (key, value) in &request.env {
     container = container.with_env_var(key, value);
   }
@@ -208,13 +214,13 @@ fn workspace_owner(_workspace: &Path) -> Option<String> {
   None
 }
 
-/// Echoes container output to our stderr, so the user can follow along.
-fn stream_log(prefix: &str, frame: &LogFrame) {
+/// Emits container output as DEBUG events, skipping lines that are only whitespace.
+fn stream_log(plugin: &str, image: &str, frame: &LogFrame) {
   let bytes = match frame {
     LogFrame::StdOut(bytes) | LogFrame::StdErr(bytes) => bytes,
   };
-  for line in String::from_utf8_lossy(bytes).lines() {
-    eprintln!("{prefix} {line}");
+  for line in String::from_utf8_lossy(bytes).lines().filter(|line| !line.trim().is_empty()) {
+    debug!(plugin, image, "{line}");
   }
 }
 
@@ -298,13 +304,16 @@ mod tests {
     let (workspace, init, cache) =
       (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     std::fs::write(init.path().join("run.sh"), "echo \"$GREETING from $(pwd)\" | tee out.txt\n").unwrap();
-    let policy = ContainerPolicy::Allowed(ContainerMounts {
-      workspace: workspace.path().to_path_buf(),
-      workspace_access: AccessMode::ReadWrite,
-      init: init.path().to_path_buf(),
-      init_access: AccessMode::ReadOnly,
-      cache: cache.path().to_path_buf(),
-    });
+    let policy = ContainerPolicy::Allowed {
+      plugin: "test".to_string(),
+      mounts: ContainerMounts {
+        workspace: workspace.path().to_path_buf(),
+        workspace_access: AccessMode::ReadWrite,
+        init: init.path().to_path_buf(),
+        init_access: AccessMode::ReadOnly,
+        cache: cache.path().to_path_buf(),
+      },
+    };
 
     let output = run(&policy, request(&["sh", "/container-init/run.sh"])).await.unwrap();
     assert_eq!(output.stdout, "hello from /workspace\n");
@@ -334,13 +343,16 @@ mod tests {
     }
     let (workspace, init, cache) =
       (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let policy = ContainerPolicy::Allowed(ContainerMounts {
-      workspace: workspace.path().to_path_buf(),
-      workspace_access: AccessMode::ReadOnly,
-      init: init.path().to_path_buf(),
-      init_access: AccessMode::ReadOnly,
-      cache: cache.path().to_path_buf(),
-    });
+    let policy = ContainerPolicy::Allowed {
+      plugin: "test".to_string(),
+      mounts: ContainerMounts {
+        workspace: workspace.path().to_path_buf(),
+        workspace_access: AccessMode::ReadOnly,
+        init: init.path().to_path_buf(),
+        init_access: AccessMode::ReadOnly,
+        cache: cache.path().to_path_buf(),
+      },
+    };
 
     let err = run(&policy, request(&["sh", "-c", "echo oops >&2; exit 3"])).await.unwrap_err();
     assert!(matches!(&err, ContainerError::Exited { code: Some(3), stderr, .. } if stderr == "oops\n"), "{err}");

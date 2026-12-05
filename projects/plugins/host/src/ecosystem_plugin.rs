@@ -66,6 +66,9 @@ pub struct EcosystemPlugin {
   /// It's deleted along with the plugin.
   container_cache: Mutex<Option<TempDir>>,
 
+  /// See [`DoupRepoPlugin::name`], attached to the log output of the containers this plugin runs.
+  name: String,
+
   /// See [`ResolvedModule::digest`].
   digest: String,
 }
@@ -76,6 +79,7 @@ impl EcosystemPlugin {
     Self {
       session_pool: PluginSessionPool::new(None, plugin, module.path),
       container_cache: Mutex::new(None),
+      name: plugin.name(),
       digest: module.digest,
     }
   }
@@ -172,13 +176,16 @@ impl EcosystemPlugin {
       .session_pool
       .default_policy()
       .http(HttpPolicy::Allowed)
-      .containers(ContainerPolicy::Allowed(ContainerMounts {
-        workspace: workspace_dir.clone(),
-        workspace_access: AccessMode::ReadWrite,
-        init: init_dir.clone(),
-        init_access: AccessMode::ReadOnly,
-        cache: cache_dir,
-      }))
+      .containers(ContainerPolicy::Allowed {
+        plugin: self.name.clone(),
+        mounts: ContainerMounts {
+          workspace: workspace_dir.clone(),
+          workspace_access: AccessMode::ReadWrite,
+          init: init_dir.clone(),
+          init_access: AccessMode::ReadOnly,
+          cache: cache_dir,
+        },
+      })
       .wasi(move |b| {
         b //
           .preopened_dir(&workspace_dir, "/workspace", FsPerms::ReadWrite)?
