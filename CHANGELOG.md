@@ -5,7 +5,51 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-### [v0.1.7](https://github.com/brad-jones/doup/compare/v0.1.6...a3ffc4276f84a958f3386e6171258a330f0b607b) (2026-12-02)
+## [v0.2.0](https://github.com/brad-jones/doup/compare/v0.1.7...76c487a7aeccb4f5f463372c5cb67bfc0377c261) (2026-12-05)
+
+### Added
+
+* added the proxy ([76c487a](https://github.com/brad-jones/doup/commit/76c487a7aeccb4f5f463372c5cb67bfc0377c261))
+* added a github action ([d79e48d](https://github.com/brad-jones/doup/commit/d79e48d80a8410e585a0af1b7c75ef1ac00e276d))
+
+### Fixed
+
+* allow repo config to be overridden in local mode ([80ac581](https://github.com/brad-jones/doup/commit/80ac5810717f5effa8a18ffbc938dc9efeb6ede8))
+* **ssh:** just quieten the clippy warning on windows ([ac9f923](https://github.com/brad-jones/doup/commit/ac9f923b1836ee8ce78852eec1b133674dfae910))
+
+### Changed
+
+* add new mbx instructions ([f3227f5](https://github.com/brad-jones/doup/commit/f3227f5ec8bb17c62a7196b7a01ba782d63b549a))
+* make less logging noise ([77568d2](https://github.com/brad-jones/doup/commit/77568d21e1245d69430df8aa40584abcbd245b4f))
+* **wip:** send host-api.run container logs to tracing ([1dbb4aa](https://github.com/brad-jones/doup/commit/1dbb4aa8d7b569bd108fd2fe5d5b2d435595083a))
+* ignore gha action dist file ([5f0205d](https://github.com/brad-jones/doup/commit/5f0205d7a0966cc7582475ef2eae15ce5f1776a6))
+* tweak mbx cache settings ([8769b65](https://github.com/brad-jones/doup/commit/8769b65b111bb294d6ec07cee666038db09083a5))
+* run mbx dr ([160ee50](https://github.com/brad-jones/doup/commit/160ee50774f09a1a60e388925c7ec2589062f120))
+* keep mbx caches separate from one another ([30e1e59](https://github.com/brad-jones/doup/commit/30e1e5960928ed9dea5b10ff7a919b9b52023b7e))
+* test out the warm cache build time again ([99de622](https://github.com/brad-jones/doup/commit/99de622be7cff7e5a1f8bfaf5a4609388403ebe3))
+* add mbx gc ([9d06e0e](https://github.com/brad-jones/doup/commit/9d06e0e8d8bc95f1a18c65239097ac61786414ec))
+* fully adopt mbx and drop sscache ([bcd85e3](https://github.com/brad-jones/doup/commit/bcd85e37730d0badfa96259e1611a3a494fb22cb))
+* test out warm cache ([a447ce7](https://github.com/brad-jones/doup/commit/a447ce782c2031bebf6bd027bb9bc0aa7bb21ac0))
+* make sure we are actually using mbx ([17817ca](https://github.com/brad-jones/doup/commit/17817ca7c37d27f87935d0e8eb4708acc68944a8))
+* change the way we export MBX_CACHE_DIR ([43deb49](https://github.com/brad-jones/doup/commit/43deb491b1f0d1034fbd209bebeeb9b8e52c2379))
+* just do the caching ourselves ([269fd29](https://github.com/brad-jones/doup/commit/269fd29cfa457265614d1e260645dc34c7c63f4e))
+* use cache-key instead ([2d57891](https://github.com/brad-jones/doup/commit/2d5789119bd9e44c5f2b727d5294a982bc45770c))
+* cache per target to stop gnu and musl fighting ([f613910](https://github.com/brad-jones/doup/commit/f613910578208776ebdd3cd3c763f4e0777ae473))
+* now lets see how mbx works across the other platforms ([52e92e3](https://github.com/brad-jones/doup/commit/52e92e38fea16f4126f0a13ad59c7a7b4b4ae414))
+* **wip:** test mbx cache ([3676761](https://github.com/brad-jones/doup/commit/36767617cec08d83ef58a9da8042b3c12be29309))
+* set save-on-workflow-dispatch to true ([ac5ab6c](https://github.com/brad-jones/doup/commit/ac5ab6c9b4a5aea72703563a37e28b6cc1cddad7))
+* lets play with mbx ([46b2cf5](https://github.com/brad-jones/doup/commit/46b2cf55b4b7625d7c384285404c38b0f727fa5b))
+* fix zigbuild sscache ([8469456](https://github.com/brad-jones/doup/commit/846945690c4f30163fc916b3af92e507ddc2d5a9))
+* zigbuild matrix ([edb2484](https://github.com/brad-jones/doup/commit/edb2484eff6dc8dcc8f16ad947e96f0b4d07c883))
+* fix zig build ([812abde](https://github.com/brad-jones/doup/commit/812abde6e624f6ee7950816d69170c5eb8bd4d02))
+* make zigbuild use sscache ([523e208](https://github.com/brad-jones/doup/commit/523e208cd20b5803f6132c0f8bc29e3795b05340))
+* testing out cross compilation with zigbuild ([8a25fb6](https://github.com/brad-jones/doup/commit/8a25fb6cc3a765e7bab8b7b4a3ff3fc3838af682))
+* disable sccache on windows ([6f71f69](https://github.com/brad-jones/doup/commit/6f71f69a0c48204337372600ddd79d69db936bb3))
+* enable windows build ([17fad54](https://github.com/brad-jones/doup/commit/17fad54f838907f0acef48fa2dc72027015d6c4e))
+* make our update workflow download the latest version of doup ([9a0852f](https://github.com/brad-jones/doup/commit/9a0852f692a0149f2e34466366c7b4656617cc9c))
+* remove old benchmark workflow ([7a291a6](https://github.com/brad-jones/doup/commit/7a291a62965d5ec3eb1f8321cc25f7a4908466fc))
+
+### [v0.1.7](https://github.com/brad-jones/doup/compare/v0.1.6...v0.1.7) (2026-12-02)
 
 #### Changed
 
