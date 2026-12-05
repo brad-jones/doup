@@ -197,7 +197,7 @@ tasks:
     desc: Bundles the GitHub Action into projects/action/dist.
     summary: |
       The bundle bakes in the version found in projects/action/package.json, so run this after `task bump:version`.
-      projects/action/dist is committed by the release PR, you should not need to commit it by hand.
+      projects/action/dist is git ignored, the release PR force adds & commits it, you should not need to commit it by hand.
     deps:
       - init:bun
     cmds:

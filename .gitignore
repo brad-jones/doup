@@ -16,6 +16,9 @@ node_modules/
 artifacts/
 release/
 
+# The bundled GitHub Action, only ever committed (force added) by the release PR, see scripts/release-prepare.ts
+projects/action/dist/
+
 # APM dependencies
 # NB: Despite the guidance from the APM documentation, we are going to ignore
 # the generated output from APM, instead we have setup hooks to automatically

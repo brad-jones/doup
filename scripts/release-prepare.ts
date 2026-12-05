@@ -131,6 +131,7 @@ export async function formatArtifacts(repo: string, runId: string, version: stri
 /**
  * The GitHub Action must live at the root of the repo for `uses: brad-jones/doup@<tag>` to find it.
  * The bundle is already where action.yml expects it, in projects/action/dist, as downloaded from the build artifacts.
+ * The bundle is git ignored so it can't be committed by accident, so it is force added to the index here.
  */
 export async function placeAction(actionDir: string, repoRoot: string) {
   const bundle = path.join(actionDir, "dist/index.js");
@@ -138,6 +139,7 @@ export async function placeAction(actionDir: string, repoRoot: string) {
     throw new Error(`The action bundle ${bundle} is missing, was the action artifact downloaded?`);
   }
   await copyFile(path.join(actionDir, "action.yml"), path.join(repoRoot, "action.yml"));
+  await $`git add --force ${bundle}`.cwd(repoRoot);
 }
 
 export async function prepareReleasePr(
