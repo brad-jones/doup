@@ -21,7 +21,7 @@ tracing = "0.1.44"
 tracing-indicatif = "0.3.14"
 wasm-pkg-client = { version = "0.16.3", default-features = false }
 wasmtime = "51.0.0"
-wasmtime-wasi = "51.0.0"
+wasmtime-wasi = "51.0.1"
 wasmtime-wasi-http = { version = "51.0.0", default-features = false, features = ["p3", "default-send-request"] }
 
 [dev-dependencies]
