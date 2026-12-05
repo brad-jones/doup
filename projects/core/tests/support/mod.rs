@@ -4,6 +4,7 @@
 
 use doup_config::bot::{Concurrency, DoupBotRepo};
 use doup_config::repo::DoupRepoPlugin;
+use doup_config::resolve::ResolvedPlugin;
 use doup_core::Updater;
 use doup_core::plugins::{Ecosystem, LoadContext, Platform, PluginLoader};
 use doup_git::Git;
@@ -151,7 +152,7 @@ impl Remote {
 }
 
 pub fn plugin(reference: &str) -> DoupRepoPlugin {
-  DoupRepoPlugin { plugin: reference.to_string(), registry: None, with: None }
+  DoupRepoPlugin { plugin: reference.to_string(), registry: None, with: None, network: None }
 }
 
 pub fn dependency(name: &str, current: &str) -> Dependency {
@@ -398,6 +399,8 @@ pub struct FakePlugins {
   pub ecosystems: HashMap<String, Arc<FakeEcosystem>>,
   /// The context every platform plugin was loaded with.
   pub contexts: Arc<Mutex<Vec<LoadContext>>>,
+  /// Every plugin loaded, as it was resolved.
+  pub resolved: Arc<Mutex<Vec<ResolvedPlugin>>>,
 }
 
 impl FakePlugins {
@@ -415,12 +418,16 @@ impl PluginLoader for FakePlugins {
   type Platform = Arc<FakePlatform>;
   type Ecosystem = Arc<FakeEcosystem>;
 
-  async fn load_platform(&self, plugin: &DoupRepoPlugin, context: &LoadContext) -> Result<Self::Platform, PluginError> {
+  async fn load_platform(&self, plugin: &ResolvedPlugin, context: &LoadContext) -> Result<Self::Platform, PluginError> {
     self.contexts.lock().unwrap().push(context.clone());
+    self.resolved.lock().unwrap().push(plugin.clone());
+    let plugin = &plugin.plugin;
     self.platforms.get(&plugin.plugin).cloned().ok_or_else(|| fake_error(&plugin.plugin))
   }
 
-  async fn load_ecosystem(&self, plugin: &DoupRepoPlugin, _: &LoadContext) -> Result<Self::Ecosystem, PluginError> {
+  async fn load_ecosystem(&self, plugin: &ResolvedPlugin, _: &LoadContext) -> Result<Self::Ecosystem, PluginError> {
+    self.resolved.lock().unwrap().push(plugin.clone());
+    let plugin = &plugin.plugin;
     self.ecosystems.get(&plugin.plugin).cloned().ok_or_else(|| fake_error(&plugin.plugin))
   }
 }

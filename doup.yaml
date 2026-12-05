@@ -1,7 +1,7 @@
 $schema: ./schemas/repo.schema.json
 
 with:
-  github_token: ${env:GITHUB_TOKEN}
+  github_token: ${secret:github_token}
 
 platform:
   use: doup:platform-plugin-github@0.1.7

@@ -8,6 +8,7 @@ description = "Updates the dependencies of every repo doup is configured for, op
 doup-config = { path = "../config" }
 doup-git = { path = "../git" }
 doup-plugin-host = { path = "../plugins/host" }
+doup-proxy = { path = "../proxy", features = ["client"] }
 futures = "0.3.34"
 semver = "1.0.28"
 serde_json = "1.0.154"

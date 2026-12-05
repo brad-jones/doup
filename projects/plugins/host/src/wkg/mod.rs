@@ -14,6 +14,11 @@ mod progress;
 mod registry;
 
 pub use cache::CACHE_DIR_ENV;
+
+/// Where downloaded plugins are cached by default: `$DOUP_CACHE_DIR/plugins`, else `<the OS's cache dir>/doup/plugins`.
+pub fn default_cache_dir() -> Option<std::path::PathBuf> {
+  cache::PluginCache::default_root()
+}
 pub use registry::CONFIG_FILE_ENV;
 /// The wkg config a [`PackageClient`] resolves registries with, see [`PackageClient::with_config`].
 pub use wasm_pkg_client::Config as WkgConfig;

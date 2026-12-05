@@ -112,7 +112,7 @@ mod tests {
   use crate::wkg::tests::{local_client, publish, spec};
 
   fn plugin(reference: &str) -> DoupRepoPlugin {
-    DoupRepoPlugin { plugin: reference.to_string(), registry: None, with: None }
+    DoupRepoPlugin { plugin: reference.to_string(), registry: None, with: None, network: None }
   }
 
   #[tokio::test]

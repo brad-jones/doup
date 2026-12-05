@@ -4,7 +4,10 @@ import * as path from "node:path";
 export type Env = Record<string, string | undefined>;
 
 export type Inputs = {
-  /** Exported as GITHUB_TOKEN, which doup & its plugins use to talk to GitHub. */
+  /**
+   * Exported as GITHUB_TOKEN, which doup uses to push & offers to plugins as the `github_token` secret. Plugins only
+   * ever see a placeholder for it, see `${secret:github_token}`.
+   */
   token: string;
   /** Exported as DOUP_BOT_GIT_BACKEND, when empty doup's own default is used. */
   gitBackend: string;
@@ -42,10 +45,18 @@ export function buildDoupEnv(inputs: Inputs, env: Env, botConfigFile: boolean): 
   if (inputs.token !== "") result["GITHUB_TOKEN"] = inputs.token;
   if (inputs.gitBackend !== "") result["DOUP_BOT_GIT_BACKEND"] = inputs.gitBackend;
 
-  // The token is handed to git over HTTPS & may be referenced by the repo's own doup config.
+  // The token is handed to git over HTTPS.
   if (!isSet(env, "DOUP_BOT_AUTH__HTTPS__USER")) result["DOUP_BOT_AUTH__HTTPS__USER"] = "x-access-token";
   if (!isSet(env, "DOUP_BOT_AUTH__HTTPS__PASS")) result["DOUP_BOT_AUTH__HTTPS__PASS"] = "${env:GITHUB_TOKEN}";
-  if (!hasPrefix(env, "DOUP_BOT_REPO_ENV")) result["DOUP_BOT_REPO_ENV__0"] = "GITHUB_TOKEN";
+
+  // Plugins may use the token as `${secret:github_token}`, they only ever see a placeholder that doup's proxy swaps
+  // for the token in requests to GitHub.
+  if (!hasPrefix(env, "DOUP_BOT_SECRETS__GITHUB_TOKEN")) {
+    const server = new URL(env["GITHUB_SERVER_URL"] || "https://github.com").host;
+    const hosts = server === "github.com" ? ["api.github.com", "github.com", "*.githubusercontent.com"] : [server];
+    result["DOUP_BOT_SECRETS__GITHUB_TOKEN__VALUE"] = "${env:GITHUB_TOKEN}";
+    hosts.forEach((host, i) => (result[`DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__${i}`] = host));
+  }
 
   // A bot config file, or repos given in the env, take over deciding which repos are updated.
   if (!hasPrefix(env, "DOUP_BOT_REPOS") && !botConfigFile) {

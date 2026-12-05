@@ -166,6 +166,19 @@ jobs:
           path: ./target/${{ matrix.target }}/release/doup${{ matrix.exeSuffix }}
           retention-days: 7
 
+      # The proxy only ever runs in a container, so only its static linux builds are needed, see projects/proxy.
+      - name: 🏗️ Build Proxy
+        if: endsWith(matrix.target, '-linux-musl')
+        run: task build:proxy
+
+      - name: ⬆️ Upload Proxy
+        if: endsWith(matrix.target, '-linux-musl')
+        uses: actions/upload-artifact@v7
+        with:
+          name: proxy-${{ matrix.target }}
+          path: ./target/${{ matrix.target }}/release/doup-proxy
+          retention-days: 7
+
       # These extra steps only need to run once given they are platform agnostic
       - name: 🏗️ Build WIT Contract
         if: matrix.extra
@@ -319,6 +332,10 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: artifacts/**/*
+
+      # Builds the multi-arch proxy image, see scripts/publish-proxy.ts.
+      - name: 🐳 Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
 
       - name: 🚀 Publish Release
         run: task release

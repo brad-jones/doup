@@ -6,6 +6,9 @@ pub use init::init;
 mod add;
 pub use add::add;
 
+mod cache;
+pub use cache::cache;
+
 mod remove;
 pub use remove::remove;
 
@@ -25,5 +28,6 @@ pub enum Commands {
   Remove(remove::RemoveArgs),
   Lock(lock::LockArgs),
   Update(update::UpdateArgs),
+  Cache(cache::CacheArgs),
   SelfUpdate(self_update::SelfUpdateArgs),
 }

@@ -250,7 +250,7 @@ mod tests {
 
   fn update(target: Target, companion: Option<Target>) -> PlannedUpdate {
     PlannedUpdate {
-      ecosystem: DoupRepoPlugin { plugin: "./plugins/cargo.wasm".into(), registry: None, with: None },
+      ecosystem: DoupRepoPlugin { plugin: "./plugins/cargo.wasm".into(), registry: None, with: None, network: None },
       dependency: Dependency {
         name: "serde".into(),
         registry: None,

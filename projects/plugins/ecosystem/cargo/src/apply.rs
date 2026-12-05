@@ -25,6 +25,8 @@ const CONTAINER_WORKSPACE: &str = "/workspace";
 /// - `CARGO_HOME` lives in the container's `/container-cache`, which outlives a run, so the registry index
 ///   & crates are only downloaded once. The image's own `CARGO_HOME` can't be written to by the workspace's
 ///   owner the container runs as. Cargo locks the dir itself, so concurrent runs are safe.
+/// - The container reaches the network through doup's proxy, whose CA (at `SSL_CERT_FILE`) cargo must trust, see
+///   `doup-proxy`'s README. Cargo has its own setting for it.
 const CARGO_SH: &str = r#"#!/bin/sh
 set -eu
 if command -v rustup >/dev/null 2>&1; then
@@ -32,6 +34,9 @@ if command -v rustup >/dev/null 2>&1; then
   export RUSTUP_TOOLCHAIN
 fi
 export CARGO_HOME=/container-cache/cargo-home
+if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "$SSL_CERT_FILE" ]; then
+  export CARGO_HTTP_CAINFO="$SSL_CERT_FILE"
+fi
 exec cargo "$@"
 "#;
 

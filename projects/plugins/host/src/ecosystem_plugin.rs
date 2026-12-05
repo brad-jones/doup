@@ -6,7 +6,8 @@
 //! [`EcosystemPlugin`], a handle that runs calls against pooled plugin sessions.
 
 use crate::error::PluginError;
-use crate::host::{ContainerMounts, ContainerPolicy, HostState, HttpPolicy};
+use crate::host::{ContainerMounts, ContainerPolicy, HostState};
+use crate::network::PluginNetwork;
 use crate::resolver::{ModuleResolver, ResolvedModule};
 use crate::session::PluginSessionPool;
 use crate::world::PluginWorld;
@@ -74,10 +75,10 @@ pub struct EcosystemPlugin {
 }
 
 impl EcosystemPlugin {
-  /// Creates a plugin handle for `plugin`, whose wasm module is `module`.
-  pub fn new(plugin: &DoupRepoPlugin, module: ResolvedModule) -> Self {
+  /// Creates a plugin handle for `plugin`, whose wasm module is `module` & who reaches the network with `network`.
+  pub fn new(plugin: &DoupRepoPlugin, module: ResolvedModule, network: PluginNetwork) -> Self {
     Self {
-      session_pool: PluginSessionPool::new(None, plugin, module.path),
+      session_pool: PluginSessionPool::new(None, plugin, module.path, network),
       container_cache: Mutex::new(None),
       name: plugin.name(),
       digest: module.digest,
@@ -110,8 +111,12 @@ impl EcosystemPlugin {
   /// # Errors
   ///
   /// Returns an error if the plugin cannot be found, loaded, instantiated or configured.
-  pub async fn load(plugin: &DoupRepoPlugin, resolver: &ModuleResolver) -> Result<Self, PluginError> {
-    let instance = Self::new(plugin, resolver.resolve(plugin).await?);
+  pub async fn load(
+    plugin: &DoupRepoPlugin,
+    resolver: &ModuleResolver,
+    network: PluginNetwork,
+  ) -> Result<Self, PluginError> {
+    let instance = Self::new(plugin, resolver.resolve(plugin).await?, network);
     let session = instance.session_pool.checkout_session().await?;
     instance.session_pool.checkin_session(session);
     Ok(instance)
@@ -127,9 +132,9 @@ impl EcosystemPlugin {
   }
 
   /// Looks up the versions available for `dependency`.
-  /// The guest is able to make HTTP calls but no other I/O is granted.
+  /// The guest is able to make HTTP calls, through its network, but no other I/O is granted.
   pub async fn lookup_versions(&self, dependency: &Dependency) -> Result<Option<Versions>, PluginError> {
-    let policy = self.session_pool.default_policy().http(HttpPolicy::Allowed);
+    let policy = self.session_pool.default_policy().http(self.session_pool.network().http());
     let dependency = dependency.clone();
     self
       .session_pool
@@ -138,9 +143,9 @@ impl EcosystemPlugin {
   }
 
   /// Downloads release notes for for `dependency`.
-  /// The guest is able to make HTTP calls but no other I/O is granted.
+  /// The guest is able to make HTTP calls, through its network, but no other I/O is granted.
   pub async fn fetch_release_notes(&self, dependency: &Dependency, to: &str) -> Result<Vec<ReleaseNote>, PluginError> {
-    let policy = self.session_pool.default_policy().http(HttpPolicy::Allowed);
+    let policy = self.session_pool.default_policy().http(self.session_pool.network().http());
     let dependency = dependency.clone();
     let to = to.to_string();
     self
@@ -151,7 +156,8 @@ impl EcosystemPlugin {
 
   /// Updates every occurrence of `dependency` found in `workspace_dir` to version `to`.
   ///
-  /// The guest gets a read-write view of the workspace, is able to make HTTP calls & may run containers.
+  /// The guest gets a read-write view of the workspace, is able to make HTTP calls & may run containers, both through
+  /// its network: each container gets a sidecar proxy of its own, see [`crate::network`].
   /// It also gets an empty, read-write `/container-init` dir that is mounted into those containers,
   /// keeping the guest's scripts, config, etc out of the workspace. It's deleted after the call.
   ///
@@ -175,9 +181,10 @@ impl EcosystemPlugin {
     let policy = self
       .session_pool
       .default_policy()
-      .http(HttpPolicy::Allowed)
+      .http(self.session_pool.network().http())
       .containers(ContainerPolicy::Allowed {
         plugin: self.name.clone(),
+        network: self.session_pool.network().containers(),
         mounts: ContainerMounts {
           workspace: workspace_dir.clone(),
           workspace_access: AccessMode::ReadWrite,

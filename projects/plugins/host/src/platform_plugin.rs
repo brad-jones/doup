@@ -6,7 +6,8 @@
 //! [`PlatformPlugin`], a handle that runs calls against pooled plugin sessions.
 
 use crate::error::PluginError;
-use crate::host::{HostState, HttpPolicy, SessionPolicy};
+use crate::host::{HostState, SessionPolicy};
+use crate::network::PluginNetwork;
 use crate::resolver::{ModuleResolver, ResolvedModule};
 use crate::session::PluginSessionPool;
 use crate::world::PluginWorld;
@@ -52,9 +53,10 @@ impl PluginWorld for PlatformWorld {
     bindings.call_configure(store, config).await
   }
 
-  /// Every export talks to the platform's API, so all sessions may make HTTP calls. No other I/O is granted.
-  fn default_policy() -> SessionPolicy {
-    SessionPolicy::new().http(HttpPolicy::Allowed).wasi(|b| Ok(b.inherit_stdout().inherit_stderr()))
+  /// Every export talks to the platform's API, so all sessions may make HTTP calls, through the plugin's network. No
+  /// other I/O is granted.
+  fn default_policy(network: &PluginNetwork) -> SessionPolicy {
+    SessionPolicy::new().http(network.http()).wasi(|b| Ok(b.inherit_stdout().inherit_stderr()))
   }
 }
 
@@ -63,7 +65,8 @@ impl PluginWorld for PlatformWorld {
 /// Each call checks a session out of an internal pool, invokes the plugin
 /// export, and returns the session to the pool.
 ///
-/// Every session is granted HTTP access, as every export talks to the platform's API, but no other I/O.
+/// Every session is granted HTTP access through its [`PluginNetwork`], as every export talks to the platform's API, but
+/// no other I/O.
 pub struct PlatformPlugin {
   session_pool: PluginSessionPool<PlatformWorld>,
 
@@ -72,9 +75,9 @@ pub struct PlatformPlugin {
 }
 
 impl PlatformPlugin {
-  /// Creates a plugin handle for `plugin`, whose wasm module is `module`.
-  pub fn new(plugin: &DoupRepoPlugin, module: ResolvedModule) -> Self {
-    Self { session_pool: PluginSessionPool::new(None, plugin, module.path), digest: module.digest }
+  /// Creates a plugin handle for `plugin`, whose wasm module is `module` & who reaches the network with `network`.
+  pub fn new(plugin: &DoupRepoPlugin, module: ResolvedModule, network: PluginNetwork) -> Self {
+    Self { session_pool: PluginSessionPool::new(None, plugin, module.path, network), digest: module.digest }
   }
 
   /// The digest of the plugin's wasm module, eg: `sha256:<hex>`, see [`ResolvedModule::digest`].
@@ -91,8 +94,12 @@ impl PlatformPlugin {
   /// # Errors
   ///
   /// Returns an error if the plugin cannot be found, loaded, instantiated or configured.
-  pub async fn load(plugin: &DoupRepoPlugin, resolver: &ModuleResolver) -> Result<Self, PluginError> {
-    let instance = Self::new(plugin, resolver.resolve(plugin).await?);
+  pub async fn load(
+    plugin: &DoupRepoPlugin,
+    resolver: &ModuleResolver,
+    network: PluginNetwork,
+  ) -> Result<Self, PluginError> {
+    let instance = Self::new(plugin, resolver.resolve(plugin).await?, network);
     let session = instance.session_pool.checkout_session().await?;
     instance.session_pool.checkin_session(session);
     Ok(instance)

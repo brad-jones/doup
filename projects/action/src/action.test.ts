@@ -32,9 +32,14 @@ describe("buildDoupEnv", () => {
       GITHUB_TOKEN: "tok",
       DOUP_BOT_AUTH__HTTPS__USER: "x-access-token",
       DOUP_BOT_AUTH__HTTPS__PASS: "${env:GITHUB_TOKEN}",
-      DOUP_BOT_REPO_ENV__0: "GITHUB_TOKEN",
+      DOUP_BOT_SECRETS__GITHUB_TOKEN__VALUE: "${env:GITHUB_TOKEN}",
+      DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__0: "api.github.com",
+      DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__1: "github.com",
+      DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__2: "*.githubusercontent.com",
       DOUP_BOT_REPOS__0__ORIGIN: "https://github.com/brad-jones/doup.git",
     });
+    // Plugins get the token as a secret, so repo configs need not (& by default can't) read it from the env.
+    expect(env).not.toHaveProperty("DOUP_BOT_REPO_ENV__0");
   });
 
   test("leaves the git backend to doup unless asked", () => {
@@ -49,6 +54,8 @@ describe("buildDoupEnv", () => {
   test("uses the server url of GitHub Enterprise", () => {
     const env = buildDoupEnv(inputs, { ...workflowEnv, GITHUB_SERVER_URL: "https://ghe.example.com" }, false);
     expect(env["DOUP_BOT_REPOS__0__ORIGIN"]).toBe("https://ghe.example.com/brad-jones/doup.git");
+    expect(env["DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__0"]).toBe("ghe.example.com");
+    expect(env).not.toHaveProperty("DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__1");
   });
 
   test("never overrides what the user has set", () => {
@@ -59,10 +66,12 @@ describe("buildDoupEnv", () => {
       DOUP_BOT_REPO_ENV: "allow_any",
       DOUP_BOT_REPOS__0__ORIGIN: "https://github.com/other/repo.git",
       DOUP_BOT_GIT_BACKEND: "grit",
+      DOUP_BOT_SECRETS__GITHUB_TOKEN__VALUE: "mine",
     };
     const env = buildDoupEnv(inputs, user, false);
     expect(env).toMatchObject(user);
     expect(env).not.toHaveProperty("DOUP_BOT_REPO_ENV__0");
+    expect(env).not.toHaveProperty("DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__0");
   });
 
   test("does not add a repo when the repos come from elsewhere", () => {

@@ -101,6 +101,10 @@ pub enum PluginError {
 
   #[error("failed to create a temporary directory")]
   TempDir(#[source] std::io::Error),
+
+  /// The plugin's network (see [`crate::network`]) could not be set up, eg: a rule is invalid.
+  #[error("failed to set up the network of plugin '{plugin}'")]
+  Network { plugin: String, source: doup_proxy::session::SessionError },
 }
 
 impl PluginError {

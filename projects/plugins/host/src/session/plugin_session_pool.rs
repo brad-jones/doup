@@ -1,6 +1,7 @@
 use super::plugin_session::PluginSession;
 use crate::error::PluginError;
 use crate::host::{HostState, SessionPolicy, types};
+use crate::network::PluginNetwork;
 use crate::world::PluginWorld;
 use doup_config::repo::DoupRepoPlugin;
 use std::{
@@ -32,9 +33,9 @@ static WORLD_LINKERS: LazyLock<Mutex<HashMap<TypeId, Arc<Linker<HostState>>>>> =
 /// }
 ///
 /// impl MyPlugin {
-///   pub fn new(plugin: &DoupRepoPlugin, module_path: PathBuf) -> Self {
+///   pub fn new(plugin: &DoupRepoPlugin, module_path: PathBuf, network: PluginNetwork) -> Self {
 ///     Self {
-///       session_pool: PluginSessionPool::new(None, plugin, module_path),
+///       session_pool: PluginSessionPool::new(None, plugin, module_path, network),
 ///     }
 ///   }
 ///
@@ -63,6 +64,9 @@ pub struct PluginSessionPool<W: PluginWorld> {
 
   /// The plugin's wasm module, see [`crate::ModuleResolver`].
   module_path: PathBuf,
+
+  /// How the plugin reaches the network, see [`crate::network`].
+  network: PluginNetwork,
 }
 
 impl<W: PluginWorld> PluginSessionPool<W> {
@@ -71,7 +75,8 @@ impl<W: PluginWorld> PluginSessionPool<W> {
   /// - `engine`: An optional wasmtime [`Engine`] to share. When `None` a lazily created process wide default is used.
   /// - `plugin`: A reference to [`DoupRepoPlugin`] representing the plugin to load.
   /// - `module_path`: The plugin's wasm module, as found by [`crate::ModuleResolver`].
-  pub fn new(engine: Option<Engine>, plugin: &DoupRepoPlugin, module_path: PathBuf) -> Self {
+  /// - `network`: How the plugin reaches the network, see [`crate::network`].
+  pub fn new(engine: Option<Engine>, plugin: &DoupRepoPlugin, module_path: PathBuf, network: PluginNetwork) -> Self {
     Self {
       engine,
       plugin: plugin.clone(),
@@ -79,7 +84,13 @@ impl<W: PluginWorld> PluginSessionPool<W> {
       plugin_config: OnceLock::new(),
       session_pool: Mutex::new(Vec::new()),
       module_path,
+      network,
     }
+  }
+
+  /// How the plugin reaches the network, see [`crate::network`].
+  pub fn network(&self) -> &PluginNetwork {
+    &self.network
   }
 
   /// The engine in use: the one supplied at construction, else the process wide default.
@@ -123,9 +134,9 @@ impl<W: PluginWorld> PluginSessionPool<W> {
   }
 
   /// The policy sessions of this world start from, see [`PluginWorld::default_policy`].
-  /// Build on it to grant a call more, eg: `pool.default_policy().http(HttpPolicy::Allowed)`.
+  /// Build on it to grant a call more, eg: `pool.default_policy().http(pool.network().http())`.
   pub fn default_policy(&self) -> SessionPolicy {
-    W::default_policy()
+    W::default_policy(&self.network)
   }
 
   /// The plugin's config as JSON, serialised once & cached for the lifetime of the pool.
@@ -177,7 +188,7 @@ impl<W: PluginWorld> PluginSessionPool<W> {
   /// created with `policy`, see [`Self::create_session`]. The session is dropped afterwards.
   ///
   /// ```ignore
-  /// let policy = self.session_pool.default_policy().http(HttpPolicy::Allowed);
+  /// let policy = self.session_pool.default_policy().http(self.session_pool.network().http());
   /// self.session_pool.call_export("my-export", policy, async |b, a| b.call_my_export(a).await).await
   /// ```
   ///

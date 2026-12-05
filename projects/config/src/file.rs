@@ -63,7 +63,7 @@ pub(super) fn resolved<T: ConfigFile>(
   base_dir: Option<&Path>,
   vars: Vars<'_>,
 ) -> Result<T, ConfigError> {
-  interpolate::resolve(&mut instance, vars)?;
+  interpolate::resolve(&mut instance, vars, T::SECRET_REFS)?;
   let mut config = deserialize::<T>(instance, base_dir, View::Resolved)?;
   config.apply_defaults();
   Ok(config)
@@ -92,6 +92,10 @@ pub trait ConfigFile: Serialize + DeserializeOwned + Sized {
   /// When true, `locate_file` searches no higher than the first dir containing `.git` (a repo's
   /// root), so it never picks up a config from outside the repo.
   const STOP_AT_GIT_ROOT: bool = false;
+
+  /// Whether the config's values may hold `${secret:...}` references, which the env vars they resolve to may not, see
+  /// [`crate::resolve`].
+  const SECRET_REFS: bool = false;
 
   // Used by `save` to save a loaded file back to the same place it came from.
   fn source(&self) -> Option<&Path>;

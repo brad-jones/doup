@@ -139,9 +139,23 @@ GitHub plugin keeps them in hidden comments in the body). doup compares the `fin
 request when doup, a plugin, or a plugin's config changes, so dropping it rebuilds the pull request on every run.
 
 The config given to `configure` is the plugin's `with` from `doup.yaml`, merged over the repo config's top-level `with`,
-which is shared by every plugin (eg: `with: { github_token: ${env:GITHUB_TOKEN} }`). So it may hold keys meant for other
-plugins: ignore keys you don't know rather than rejecting them, eg: don't use `#[serde(deny_unknown_fields)]`. By the
-time a plugin sees it, any `${env:...}` references have already been resolved by doup.
+which is shared by every plugin (eg: `with: { github_token: ${secret:github_token} }`). So it may hold keys meant for
+other plugins: ignore keys you don't know rather than rejecting them, eg: don't use `#[serde(deny_unknown_fields)]`. By
+the time a plugin sees it, any `${env:...}` references have already been resolved by doup.
+
+### Secrets & the network
+
+A plugin never sees a secret. Each `${secret:NAME}` in its config is a placeholder by the time it gets it, eg:
+`doup_3f9c...`, which doup's proxy swaps for the real value in the headers of requests to the hosts the bot config
+allows for that secret. So use a secret as is, eg: `Authorization: Bearer <placeholder>` or inside `Basic` credentials,
+& don't validate its format (a placeholder looks nothing like a GitHub token), transform it, or send it in a URL or
+body, where the proxy won't find it. Requests that carry it to any other host are refused.
+
+Every request goes through the proxy, which enforces the plugin's `network` rules from `doup.yaml` & may answer from a
+shared cache. A refused request gets a `403` with the reason in its body & `X-Doup-Reason` header, so surface the body
+in your errors. The containers a plugin runs with `host-api.run` reach the network through a proxy too, with the same
+rules & placeholders; point any tool with its own CA setting at `/etc/doup/ca.pem` (eg: `CARGO_HTTP_CAINFO`), see the
+docs of `run` in the WIT & [doup-proxy](../projects/proxy/README.md).
 
 ## 4. Build
 

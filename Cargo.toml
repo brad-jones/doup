@@ -9,4 +9,5 @@ members = [
   "projects/plugins/ecosystem/doup",
   "projects/plugins/host",
   "projects/plugins/platform/github",
+  "projects/proxy",
 ]

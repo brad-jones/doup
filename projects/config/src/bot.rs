@@ -1,10 +1,11 @@
 use super::ConfigError;
 use super::file::{ConfigFile, Loaded, View, load_with_env, resolved};
 use super::interpolate::{self, Vars};
+use super::network::{BotNetwork, BotSecret, ProxyConfig, check_rules};
 use jsonschema::ValidationError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::Error as _};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::read_to_string;
 use std::io::ErrorKind;
 use std::num::NonZeroUsize;
@@ -39,6 +40,19 @@ pub struct DoupBotConfigFile {
   #[serde(default, skip_serializing_if = "is_default")]
   pub repo_env: RepoEnv,
 
+  /// Secrets that plugins may use without ever seeing them, by name, see [`BotSecret`]. A repo's doup config
+  /// references one in a plugin's `with` as `${secret:NAME}`.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub secrets: BTreeMap<String, BotSecret>,
+
+  /// Network access shared by every plugin of every repo.
+  #[serde(default, skip_serializing_if = "is_default")]
+  pub network: BotNetwork,
+
+  /// The proxy every plugin reaches the network through.
+  #[serde(default, skip_serializing_if = "is_default")]
+  pub proxy: ProxyConfig,
+
   /// The git repositories that the bot will update.
   #[serde(default)]
   pub repos: Vec<DoupBotRepo>,
@@ -63,8 +77,12 @@ impl ConfigFile for DoupBotConfigFile {
     self.source = Some(path)
   }
 
-  /// Reads any `key_path` into `key` and checks every SSH key is a usable OpenSSH key.
+  /// Reads any `key_path` into `key`, checks every SSH key is a usable OpenSSH key & every network rule is valid.
   fn hydrate(&mut self, base_dir: Option<&Path>, view: View) -> Result<(), ConfigError> {
+    for (name, secret) in &self.secrets {
+      check_rules(&secret.hosts, &format!("/secrets/{name}/hosts"), view)?;
+    }
+    check_rules(&self.network.deny, "/network/deny", view)?;
     let shared = self.auth.as_mut().and_then(|auth| auth.ssh.as_mut());
     let repos = self.repos.iter_mut().filter_map(|repo| match &mut repo.auth {
       Some(DoupBotRepoAuth::Ssh(ssh)) => Some(ssh),
@@ -672,6 +690,64 @@ repos:
 
   fn https(user: &str, pass: &str) -> Option<DoupBotRepoAuth> {
     Some(DoupBotRepoAuth::Https(HttpsAuth { user: user.into(), pass: pass.into() }))
+  }
+
+  #[test]
+  fn secrets_network_and_proxy_load_from_the_file_and_env() {
+    use crate::network::{ProxyCache, SecretSource};
+
+    let dir = TempDir::new().unwrap();
+    let config = json!({
+      "secrets": {
+        "github_token": { "value": "${env:TOKEN}", "hosts": ["api.github.com"] },
+        "jfrog": {
+          "oidc": { "provider": "jfrog", "url": "https://acme.jfrog.io", "provider_name": "github" },
+          "hosts": ["acme.jfrog.io"],
+        },
+      },
+      "network": { "deny": ["169.254.169.254"] },
+      "repos": [{ "origin": "https://github.com/a/b.git" }],
+    });
+    dir.child("doupbot.json").write_str(&config.to_string()).unwrap();
+    let vars = |name: &str| (name == "TOKEN").then(|| "ghp_x".to_string());
+    let env = env(&[
+      ("DOUP_BOT_SECRETS__NPM__VALUE", "npm_x"),
+      ("DOUP_BOT_SECRETS__NPM__HOSTS__0", "registry.npmjs.org"),
+      ("DOUP_BOT_PROXY__CACHE", "false"),
+    ]);
+    let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), env, Vars::new(&vars)).unwrap();
+
+    let merged = &loaded.merged;
+    assert_eq!(merged.secrets["github_token"].source, SecretSource::Value("ghp_x".into()));
+    assert_eq!(merged.secrets["npm"].hosts, ["registry.npmjs.org"]);
+    assert!(matches!(merged.secrets["jfrog"].source, SecretSource::Oidc(_)));
+    assert_eq!(merged.network.deny, ["169.254.169.254"]);
+    assert_eq!(merged.proxy.cache, ProxyCache::Off);
+    // The file keeps its env refs, so saving it never writes a secret.
+    let file = loaded.file.unwrap();
+    assert_eq!(file.secrets["github_token"].source, SecretSource::Value("${env:TOKEN}".into()));
+    assert!(!file.to_json().unwrap().contains("ghp_x"));
+  }
+
+  #[test]
+  fn invalid_network_rules_and_secret_names_are_rejected() {
+    let err = DoupBotConfigFile::from_json(
+      &json!({ "network": { "deny": ["not a host"] }, "repos": [{ "origin": "https://a/b.git" }] }).to_string(),
+    )
+    .unwrap_err();
+    assert!(
+      matches!(err, ConfigError::InvalidNetworkRule { ref pointer, .. } if pointer == "/network/deny/0"),
+      "{err}"
+    );
+
+    let secret = json!({ "value": "x", "hosts": ["a.com"] });
+    for name in ["GitHub", "1x", "a-b"] {
+      let config = json!({ "secrets": { name: secret }, "repos": [{ "origin": "https://a/b.git" }] });
+      assert!(matches!(DoupBotConfigFile::from_json(&config.to_string()), Err(ConfigError::Schema(_))), "{name}");
+    }
+    let no_hosts =
+      json!({ "secrets": { "a": { "value": "x", "hosts": [] } }, "repos": [{ "origin": "https://a/b.git" }] });
+    assert!(matches!(DoupBotConfigFile::from_json(&no_hosts.to_string()), Err(ConfigError::Schema(_))));
   }
 
   #[test]

@@ -126,6 +126,13 @@ interface host-api {
   ///
   /// The command runs as the owner of the workspace, so `HOME` may not be writable.
   ///
+  /// The container never reaches the network directly. Unless the plugin has no network at all, it gets a proxy of its
+  /// own (the host's `doup-proxy`) that it reaches everything through, with the same rules & secrets as the plugin's
+  /// own requests: the plugin's placeholders work in the container too. `HTTP(S)_PROXY`, `http(s)_proxy` & an empty
+  /// `NO_PROXY` point at it, & the proxy intercepts HTTPS with its own CA, mounted at `/etc/doup/ca.pem`, which
+  /// `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` & `REQUESTS_CA_BUNDLE` point at. These
+  /// can't be overridden by `env`. Point any tool with a setting of its own at the CA too, eg: `CARGO_HTTP_CAINFO`.
+  ///
   /// Returns an error if containers are not permitted for the current call, the request is invalid,
   /// the container runtime is unavailable, the image can't be pulled, or the command exits with a
   /// non-zero code, see `run-error`.

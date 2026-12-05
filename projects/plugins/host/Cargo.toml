@@ -6,6 +6,7 @@ description = "Loads and runs doup's WASM plugins using wasmtime."
 
 [dependencies]
 doup-config = { path = "../../config" }
+doup-proxy = { path = "../../proxy", features = ["client"] }
 etcetera = "0.11"
 futures-util = "0.3.34"
 http = "1"
@@ -16,7 +17,7 @@ sha2 = "0.11"
 tempfile = "3.27.0"
 testcontainers = { version = "0.28.0", default-features = false, features = ["aws-lc-rs"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["sync", "fs", "io-util", "rt"] }
+tokio = { version = "1.54.1", features = ["sync", "fs", "io-util", "rt", "time"] }
 tracing = "0.1.44"
 tracing-indicatif = "0.3.14"
 wasm-pkg-client = { version = "0.16.3", default-features = false }

@@ -1,0 +1,6 @@
+**/target
+**/node_modules
+.pixi
+.git
+apm_modules
+artifacts

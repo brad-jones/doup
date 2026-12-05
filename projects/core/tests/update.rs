@@ -589,6 +589,42 @@ macro_rules! update_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn plugins_only_ever_see_placeholders_for_the_bots_secrets() {
+      use doup_config::ConfigError;
+      use doup_config::network::{BotSecret, SecretSource};
+      use doup_config::resolve::ResolveContext;
+      let remote = Remote::new();
+      let config = format!(
+        "with:\n  token: ${{secret:github_token}}\nplatform:\n  use: {PLATFORM}\necosystems:\n  - use: {ECOSYSTEM}\n"
+      );
+      remote.commit("main", "dev@example.com", "doup.yaml", &config);
+      let (plugins, ..) = FakePlugins::single();
+
+      let report = updater(vec![remote.bot_repo()], &plugins).run().await;
+      let err = only_repo(&report).error();
+      assert!(matches!(err, Some(RepoError::Config(ConfigError::UnknownSecret { .. }))), "{report:?}");
+
+      let secret = BotSecret { source: SecretSource::Value("ghp_real".into()), hosts: vec!["api.github.com".into()] };
+      let context = ResolveContext {
+        secrets: [("github_token".to_string(), secret)].into(),
+        deny: vec!["169.254.169.254".into()],
+      };
+      let report = updater(vec![remote.bot_repo()], &plugins).resolve_context(context).run().await;
+      assert_success(&report);
+      let resolved = plugins.resolved.lock().unwrap().clone();
+      assert_eq!(resolved.len(), 2);
+      let placeholders: Vec<_> = resolved.iter().map(|plugin| plugin.secrets[0].placeholder.clone()).collect();
+      for plugin in &resolved {
+        let token = plugin.plugin.with.as_ref().unwrap()["token"].as_str().unwrap();
+        assert!(token.starts_with("doup_") && token != "ghp_real", "{token}");
+        assert_eq!(plugin.secrets[0].source, SecretSource::Value("ghp_real".into()));
+        assert_eq!(plugin.network.as_ref().unwrap().deny, ["169.254.169.254"]);
+      }
+      // Every plugin gets placeholders of its own.
+      assert_ne!(placeholders[0], placeholders[1]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn local_mode_needs_a_repo_with_an_origin() {
       let (plugins, ..) = FakePlugins::single();
       let dir = tempfile::TempDir::new().unwrap();

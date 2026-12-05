@@ -51,6 +51,32 @@ fn test_cli_update_local_needs_a_git_repo() -> Result<()> {
   Ok(())
 }
 
+#[test]
+fn test_cli_cache_shows_and_clears_each_cache() -> Result<()> {
+  use assert_fs::prelude::*;
+
+  let dir = assert_fs::TempDir::new()?;
+  dir.child("plugins/sha256/abc.wasm").write_str("wasm")?;
+  dir
+    .child("proxy/entries/key.json")
+    .write_str(r#"{"url":"https://a/","status":200,"policy":{},"body":"b","size":5}"#)?;
+  let doup = || -> Result<Command> {
+    let mut cmd = Command::cargo_bin("doup")?;
+    cmd.env("DOUP_CACHE_DIR", dir.path());
+    Ok(cmd)
+  };
+
+  doup()?.args(["cache", "info"]).assert().success().stdout(predicate::str::is_match(r"plugins\s+1 entries\s+4 B")?);
+
+  doup()?.args(["cache", "clear", "--plugins"]).assert().success().stdout("cleared the plugins cache\n");
+  dir.child("plugins").assert(predicate::path::missing());
+  dir.child("proxy/entries").assert(predicate::path::exists());
+
+  doup()?.args(["cache", "clear"]).assert().success().stdout(predicate::str::contains("cleared the proxy cache"));
+  dir.child("proxy/entries/key.json").assert(predicate::path::missing());
+  Ok(())
+}
+
 /*
 #[test]
 fn test_cli_missing_argument_fails() -> Result<()> {

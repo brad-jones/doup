@@ -15,7 +15,7 @@ pub type WasiConfigurer = Box<dyn FnOnce(&mut WasiCtxBuilder) -> Result<&mut Was
 ///
 /// ```ignore
 /// let policy = self.session_pool.default_policy()
-///   .http(HttpPolicy::Allowed)
+///   .http(self.session_pool.network().http())
 ///   .wasi(move |b| Ok(b.preopened_dir(&dir, "/workspace", FsPerms::ReadOnly)?));
 /// let mut session = self.session_pool.create_session(policy).await?;
 /// ```
@@ -32,7 +32,7 @@ impl SessionPolicy {
     Self::default()
   }
 
-  /// Sets whether outbound `wasi:http` requests are sent.
+  /// Sets how outbound `wasi:http` requests are sent, see [`HttpPolicy`].
   pub fn http(mut self, http: HttpPolicy) -> Self {
     self.http = http;
     self

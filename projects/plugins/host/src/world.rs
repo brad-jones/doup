@@ -12,6 +12,7 @@
 
 use crate::host::types::GuestError;
 use crate::host::{HostState, SessionPolicy, host_api};
+use crate::network::PluginNetwork;
 use std::path::Path;
 use wasmtime::component::{HasSelf, Linker};
 use wasmtime::{Engine, Result, Store};
@@ -71,7 +72,7 @@ pub trait PluginWorld: 'static {
   /// The result from this method is cached by [`crate::session::PluginSessionPool`].
   ///
   /// `wasi:http` is always linked because a component that imports it can't be instantiated otherwise.
-  /// Whether requests actually go out is decided per session by [`crate::host::HttpPolicy`].
+  /// Whether, & how, requests actually go out is decided per session by [`crate::host::HttpPolicy`].
   ///
   /// If your world requires something different feel free to override.
   fn linker(engine: &Engine) -> Result<Linker<HostState>> {
@@ -85,12 +86,14 @@ pub trait PluginWorld: 'static {
   /// The policy every session of this world starts from, worlds are free to override.
   ///
   /// Pooled sessions (see [`crate::session::PluginSessionPool::checkout_session`]) use it as is,
-  /// while call specific sessions build on it, eg: `pool.default_policy().http(HttpPolicy::Allowed)`.
+  /// while call specific sessions build on it, eg: `pool.default_policy().http(pool.network().http())`.
   /// As [`SessionPolicy::wasi`] is additive, those calls keep whatever WASI setup the world provides.
+  /// `network` is the plugin's, for worlds whose every call needs it.
   ///
   /// The default inherits stdout & stderr, so plugin output is visible to the user, and grants nothing else.
   /// A world overriding this builds its own policy from scratch.
-  fn default_policy() -> SessionPolicy {
+  fn default_policy(network: &PluginNetwork) -> SessionPolicy {
+    let _ = network;
     SessionPolicy::new().wasi(|b| Ok(b.inherit_stdout().inherit_stderr()))
   }
 }

@@ -1,0 +1,203 @@
+//! Decides where a session's requests may go.
+
+use crate::rules::{Destination, Rule, RuleError, is_non_public_ip, normalize_host, normalize_ip, parse_rules};
+use futures_util::future::BoxFuture;
+use std::io;
+use std::net::IpAddr;
+use std::sync::Arc;
+
+/// Resolves a host to every IP address it has.
+pub type Resolver = Arc<dyn Fn(String) -> BoxFuture<'static, io::Result<Vec<IpAddr>>> + Send + Sync>;
+
+/// Resolves with the OS, as `getaddrinfo` does.
+pub fn system_resolver() -> Resolver {
+  Arc::new(|host: String| {
+    Box::pin(async move { Ok(tokio::net::lookup_host((host.as_str(), 0)).await?.map(|addr| addr.ip()).collect()) })
+  })
+}
+
+/// `deny` always wins. An empty `allow` allows every destination, a non-empty one only those it matches.
+///
+/// Addresses that are not on the internet (loopback, private, link-local, ...) are denied even when allowed, unless
+/// they are explicitly allowed by an IP/CIDR rule or by a non-wildcard host rule. This keeps a plugin from reaching
+/// the docker host, other containers & cloud metadata endpoints, including through DNS that it controls.
+#[derive(Debug, Clone)]
+pub struct Policy {
+  allow: Vec<Rule>,
+  deny: Vec<Rule>,
+  /// Host rules from the bot config (eg: a secret's hosts) whose non-public addresses count as explicitly allowed, eg:
+  /// a GitHub Enterprise server on a private network. They never add to `allow`.
+  trusted: Vec<Rule>,
+}
+
+impl Policy {
+  /// # Errors
+  ///
+  /// The [`RuleError`] of the first invalid rule.
+  pub fn new<S: AsRef<str>>(allow: &[S], deny: &[S]) -> Result<Self, RuleError> {
+    Ok(Self { allow: parse_rules(allow)?, deny: parse_rules(deny)?, trusted: Vec::new() })
+  }
+
+  /// Also counts the non-public addresses of what these non-wildcard rules match as explicitly allowed. For rules only
+  /// the bot config can set, eg: a secret's hosts, so a repo's config can never use them to reach private networks.
+  pub fn trusting(mut self, rules: impl IntoIterator<Item = Rule>) -> Self {
+    self.trusted.extend(rules.into_iter().filter(|rule| !rule.is_wildcard()));
+    self
+  }
+
+  /// Checks a destination whose IP address is known, returning why it is denied, `None` when it is allowed.
+  pub fn check(&self, dest: &Destination<'_>) -> Option<String> {
+    if let Some(rule) = self.deny.iter().find(|rule| rule.matches(dest)) {
+      return Some(format!("{} is denied by \"{rule}\"", describe(dest)));
+    }
+    let mut allowed = self.allow.iter().filter(|rule| rule.matches(dest)).peekable();
+    if !self.allow.is_empty() && allowed.peek().is_none() {
+      return Some(format!("{} is not in the allow list", describe(dest)));
+    }
+    let explicit = allowed.any(|rule| !rule.is_wildcard()) || self.trusted.iter().any(|rule| rule.matches(dest));
+    if dest.ip.is_some_and(is_non_public_ip) && !explicit {
+      return Some(format!("{} is not a public address & is not explicitly allowed", describe(dest)));
+    }
+    None
+  }
+
+  /// Checks what can be checked before resolving the host, so obviously denied requests fail early.
+  pub fn precheck(&self, host: &str, port: u16) -> Option<String> {
+    let host = normalize_host(host);
+    if let Ok(ip) = host.parse::<IpAddr>() {
+      return self.check(&Destination { host: &host, port, ip: Some(normalize_ip(ip)) });
+    }
+    let dest = Destination { host: &host, port, ip: None };
+    if let Some(rule) = self.deny.iter().find(|rule| rule.is_host() && rule.matches(&dest)) {
+      return Some(format!("{} is denied by \"{rule}\"", describe(&dest)));
+    }
+    let undecided = self.allow.is_empty() || self.allow.iter().any(|rule| !rule.is_host());
+    if !undecided && !self.allow.iter().any(|rule| rule.matches(&dest)) {
+      return Some(format!("{} is not in the allow list", describe(&dest)));
+    }
+    None
+  }
+
+  /// Resolves `host` & picks the first of its addresses that is allowed. The request must then be sent to exactly
+  /// that address, so a second DNS lookup can't send it somewhere else.
+  ///
+  /// # Errors
+  ///
+  /// Why the destination is denied, or could not be resolved.
+  pub async fn resolve(&self, host: &str, port: u16, resolver: &Resolver) -> Result<IpAddr, String> {
+    let host = normalize_host(host);
+    let ips = match host.parse::<IpAddr>() {
+      Ok(ip) => vec![ip],
+      Err(_) => match resolver(host.clone()).await {
+        Ok(ips) if !ips.is_empty() => ips,
+        Ok(_) => return Err(format!("could not resolve {host}")),
+        Err(err) => return Err(format!("could not resolve {host}: {err}")),
+      },
+    };
+    let mut first = None;
+    for ip in ips.into_iter().map(normalize_ip) {
+      match self.check(&Destination { host: &host, port, ip: Some(ip) }) {
+        None => return Ok(ip),
+        Some(reason) => _ = first.get_or_insert(reason),
+      }
+    }
+    Err(first.unwrap_or_else(|| format!("could not resolve {host}")))
+  }
+}
+
+fn describe(dest: &Destination<'_>) -> String {
+  let authority = if dest.host.contains(':') {
+    format!("[{}]:{}", dest.host, dest.port)
+  } else {
+    format!("{}:{}", dest.host, dest.port)
+  };
+  match dest.ip {
+    Some(ip) if ip.to_string() != dest.host => format!("{authority} ({ip})"),
+    _ => authority,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn policy(allow: &[&str], deny: &[&str]) -> Policy {
+    Policy::new(allow, deny).unwrap()
+  }
+
+  fn check(policy: &Policy, host: &str, port: u16, ip: &str) -> Option<String> {
+    policy.check(&Destination { host, port, ip: Some(ip.parse().unwrap()) })
+  }
+
+  fn resolver(ips: &'static [&'static str]) -> Resolver {
+    Arc::new(move |_| Box::pin(async move { Ok(ips.iter().map(|ip| ip.parse().unwrap()).collect()) }))
+  }
+
+  #[test]
+  fn an_empty_allow_list_allows_every_public_address() {
+    let open = policy(&[], &[]);
+    assert_eq!(check(&open, "example.com", 443, "93.184.216.34"), None);
+    let reason = check(&open, "example.com", 443, "10.0.0.1").unwrap();
+    assert_eq!(reason, "example.com:443 (10.0.0.1) is not a public address & is not explicitly allowed");
+  }
+
+  #[test]
+  fn deny_wins_over_allow() {
+    let policy = policy(&["*.example.com"], &["evil.example.com"]);
+    assert_eq!(check(&policy, "api.example.com", 443, "1.1.1.1"), None);
+    let reason = check(&policy, "evil.example.com", 443, "1.1.1.1").unwrap();
+    assert!(reason.contains("is denied by \"evil.example.com\""), "{reason}");
+    assert!(check(&policy, "other.com", 443, "1.1.1.1").unwrap().contains("is not in the allow list"));
+  }
+
+  #[test]
+  fn non_public_addresses_need_an_explicit_rule() {
+    assert!(check(&policy(&["*.corp.example"], &[]), "a.corp.example", 443, "10.0.0.1").is_some());
+    assert_eq!(check(&policy(&["a.corp.example"], &[]), "a.corp.example", 443, "10.0.0.1"), None);
+    assert_eq!(check(&policy(&["10.0.0.0/8"], &[]), "a.corp.example", 443, "10.0.0.1"), None);
+    assert_eq!(check(&policy(&["127.0.0.1"], &[]), "127.0.0.1", 8080, "127.0.0.1"), None);
+  }
+
+  #[test]
+  fn trusted_rules_only_allow_their_own_non_public_addresses() {
+    let trusting = |allow: &[&str]| {
+      let wildcard = Rule::parse("*.corp.example").unwrap();
+      Policy::new(allow, &[]).unwrap().trusting([Rule::parse("ghe.corp.example").unwrap(), wildcard])
+    };
+    assert_eq!(check(&trusting(&[]), "ghe.corp.example", 443, "10.0.0.1"), None);
+    assert!(check(&trusting(&[]), "other.corp.example", 443, "10.0.0.1").is_some());
+    // Trust never adds to the allow list.
+    assert!(check(&trusting(&["a.com"]), "ghe.corp.example", 443, "10.0.0.1").unwrap().contains("allow list"));
+  }
+
+  #[test]
+  fn prechecks_deny_what_they_can_without_resolving() {
+    let policy = policy(&["example.com"], &["*.evil.com"]);
+    assert!(policy.precheck("x.evil.com", 443).is_some());
+    assert!(policy.precheck("other.com", 443).is_some());
+    assert_eq!(policy.precheck("example.com", 443), None);
+    assert!(policy.precheck("169.254.169.254", 80).is_some());
+
+    // A CIDR rule can only be checked once the host is resolved.
+    let cidr = Policy::new(&["10.0.0.0/8"], &[]).unwrap();
+    assert_eq!(cidr.precheck("anything.com", 443), None);
+  }
+
+  #[tokio::test]
+  async fn resolving_picks_the_first_allowed_address() {
+    let policy = policy(&[], &["1.1.1.1"]);
+    let ip = policy.resolve("example.com", 443, &resolver(&["1.1.1.1", "10.0.0.1", "8.8.8.8"])).await.unwrap();
+    assert_eq!(ip, "8.8.8.8".parse::<IpAddr>().unwrap());
+
+    let err = policy.resolve("example.com", 443, &resolver(&["1.1.1.1"])).await.unwrap_err();
+    assert!(err.contains("denied"), "{err}");
+    let err = policy.resolve("example.com", 443, &resolver(&[])).await.unwrap_err();
+    assert_eq!(err, "could not resolve example.com");
+  }
+
+  #[tokio::test]
+  async fn an_ip_host_is_not_resolved() {
+    let ip = Policy::new::<&str>(&[], &[]).unwrap().resolve("8.8.4.4", 53, &resolver(&["1.1.1.1"])).await.unwrap();
+    assert_eq!(ip, "8.8.4.4".parse::<IpAddr>().unwrap());
+  }
+}

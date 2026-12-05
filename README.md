@@ -58,7 +58,7 @@ do not trigger your other workflows. The token needs permission to push branches
 
 | Input        | Default               | Description                                                                         |
 | ------------ | --------------------- | ----------------------------------------------------------------------------------- |
-| `token`      | `${{ github.token }}` | Exported as `GITHUB_TOKEN`, used to clone the repo & manage pull requests.          |
+| `token`      | `${{ github.token }}` | Exported as `GITHUB_TOKEN`, used to push & offered to plugins as a secret.          |
 | `args`       | `update`              | The arguments passed to doup, eg: `update --dry-run`. Any doup command can be run.  |
 | `gitBackend` | _(doup's default)_    | The git implementation, `git_cli` or `grit`.                                        |
 | `version`    | _(the action ref)_    | Download this version of doup instead of the one matching the action's own version. |
@@ -71,12 +71,24 @@ override by setting them yourself, eg: with the `env:` of the step (see `schemas
 ```sh
 DOUP_BOT_AUTH__HTTPS__USER=x-access-token
 DOUP_BOT_AUTH__HTTPS__PASS=${env:GITHUB_TOKEN}
-DOUP_BOT_REPO_ENV__0=GITHUB_TOKEN
+DOUP_BOT_SECRETS__GITHUB_TOKEN__VALUE=${env:GITHUB_TOKEN}
+DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__0=api.github.com  # or the host of your GitHub Enterprise server
+DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__1=github.com
+DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__2=*.githubusercontent.com
 DOUP_BOT_REPOS__0__ORIGIN=https://github.com/<owner>/<repo>.git
 ```
 
 `DOUP_BOT_REPOS__0__ORIGIN` is not set if you provide your own repos, with other `DOUP_BOT_REPOS__*` env vars or a
 `doupbot.yaml` file.
+
+So a repo's `doup.yaml` gives the token to its plugins as `${secret:github_token}`. Plugins only ever see a placeholder
+for it, which doup's proxy swaps for the token in requests to GitHub, see [doup-proxy](projects/proxy/README.md). A repo
+config can't read `GITHUB_TOKEN` itself, unless you allow it with `DOUP_BOT_REPO_ENV__0=GITHUB_TOKEN`, which hands the
+token to plugins as is.
+
+Plugins run containers (eg: `cargo update`) with Docker, through a proxy of their own, which needs Docker Engine 28 or
+newer. Responses are cached in `$DOUP_CACHE_DIR/proxy`, cache it between runs (eg: with `actions/cache`) to speed them
+up, or empty it with `doup cache clear`.
 
 ## Logging
 
@@ -84,13 +96,14 @@ Logs are written to stderr. Each level has a purpose:
 
 | Level | Shows                                                                                     |
 | ----- | ----------------------------------------------------------------------------------------- |
+| WARN  | Problems that fail nothing, eg: a plugin's request the proxy denied, with the reason.     |
 | INFO  | What is happening: milestones & outcomes (cloned, planned, update available, PR opened).  |
 | DEBUG | Decisions & per item detail: plugins loaded, branches inspected, plugin container output. |
 | TRACE | High volume noise, eg: periodic download progress.                                        |
 
-`-v` shows DEBUG & `-vv` TRACE logs of doup's own crates, `-q` only warnings & `-qq` only errors. Third party crates
-(TLS, wasmtime, docker, ...) stay at warnings unless `-vvv` (debug) or `-vvvv` (trace) is given, which is extremely
-noisy.
+`-v` shows DEBUG (incl. every request a plugin makes, through its proxy) & `-vv` TRACE logs of doup's own crates, `-q`
+only warnings & `-qq` only errors. Third party crates (TLS, wasmtime, docker, ...) stay at warnings unless `-vvv`
+(debug) or `-vvvv` (trace) is given, which is extremely noisy.
 
 `DOUP_LOG` overrides the flags. A bare level, eg: `DOUP_LOG=debug`, is the same as `-v`. For anything more precise use
 [`EnvFilter` directives](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html), eg:
@@ -104,20 +117,27 @@ dependencies are updated from a fresh clone of the repo's `origin` default branc
 uses your own credentials (credential helpers, ssh-agent, ...), so no bot config is needed.
 
 ```sh
+# The token, offered to plugins as the `github_token` secret, only ever sent to GitHub.
+export GITHUB_TOKEN=$(gh auth token)
+export DOUP_BOT_SECRETS__GITHUB_TOKEN__VALUE='${env:GITHUB_TOKEN}'
+export DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__0=api.github.com
+
 # See what doup would do.
-GITHUB_TOKEN=$(gh auth token) doup update --local --dry-run
+doup update --local --dry-run
 
 # Do it: push branches & open, update or close pull requests.
-GITHUB_TOKEN=$(gh auth token) doup update --local
+doup update --local
 ```
 
-This assumes the repo's `doup.yaml` shares the token with every plugin through its top-level `with`, which may reference
-env vars:
+This assumes the repo's `doup.yaml` shares the token with every plugin through its top-level `with`, as a secret:
 
 ```yaml
 with:
-  github_token: ${env:GITHUB_TOKEN}
+  github_token: ${secret:github_token}
 ```
+
+Secrets & every other bot config setting can also come from a `doupbot.yaml` in or above the current dir, see
+[doup-config](projects/config/README.md).
 
 The token needs permission to manage pull requests (& the doup branches) of the repo. If the repo is also listed in a
 `doupbot.yaml`, that entry's `auth` (or the bot config's top-level `auth`) is used for git instead.

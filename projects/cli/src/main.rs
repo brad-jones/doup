@@ -25,6 +25,7 @@ async fn main() {
     Commands::Remove(args) => commands::remove(args).await,
     Commands::Lock(args) => commands::lock(args).await,
     Commands::Update(args) => commands::update(args).await,
+    Commands::Cache(args) => commands::cache(args).await,
     Commands::SelfUpdate(args) => commands::self_update(args).await,
   } {
     eprintln!("Error: {err:#}");

@@ -67,6 +67,145 @@
         { "type": "integer", "minimum": 1 },
         { "type": "string", "pattern": "^[1-9][0-9]*$" }
       ]
+    },
+    "boolean": {
+      "description": "`true` or `false`. Also accepted as a string, as env vars are always strings.",
+      "oneOf": [{ "type": "boolean" }, { "enum": ["true", "false"] }]
+    },
+    "networkRules": {
+      "description": "Hosts (`example.com`, or `*.example.com` for its subdomains), IP addresses & CIDR ranges, each host or IP address optionally limited to a port, eg: `example.com:8443` or `[::1]:8080`. Addresses that are not public (loopback, private, link-local, ...) are only matched by an IP/CIDR rule or by a host without a wildcard.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "oidc": {
+      "description": "How doup's proxy mints a short lived credential from an OIDC ID token from GitHub Actions (which needs the `id-token: write` permission), with the same providers as Dependabot's proxy. Every container a plugin runs mints its own.",
+      "oneOf": [
+        {
+          "description": "An Azure DevOps access token, via Entra ID workload identity federation.",
+          "type": "object",
+          "required": ["provider", "tenant_id", "client_id"],
+          "additionalProperties": false,
+          "properties": {
+            "provider": { "const": "azure" },
+            "tenant_id": { "type": "string", "minLength": 1 },
+            "client_id": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "description": "A JFrog Platform access token.",
+          "type": "object",
+          "required": ["provider", "url", "provider_name"],
+          "additionalProperties": false,
+          "properties": {
+            "provider": { "const": "jfrog" },
+            "url": {
+              "description": "The JFrog Platform, eg: `https://acme.jfrog.io`.",
+              "type": "string",
+              "anyOf": [{ "pattern": "^https://[^\\s/]+(/\\S*)?$" }, { "$ref": "#/$defs/envRef" }]
+            },
+            "provider_name": { "type": "string", "minLength": 1 },
+            "audience": { "type": "string" },
+            "identity_mapping_name": { "type": "string" }
+          }
+        },
+        {
+          "description": "An AWS CodeArtifact authorization token, via `AssumeRoleWithWebIdentity`.",
+          "type": "object",
+          "required": ["provider", "region", "account_id", "role_name", "domain", "domain_owner"],
+          "additionalProperties": false,
+          "properties": {
+            "provider": { "const": "aws" },
+            "region": { "type": "string", "minLength": 1 },
+            "account_id": {
+              "description": "A 12 digit AWS account id.",
+              "type": "string"
+            },
+            "role_name": { "type": "string", "minLength": 1 },
+            "domain": { "type": "string", "minLength": 1 },
+            "domain_owner": {
+              "description": "The 12 digit AWS account id that owns the domain.",
+              "type": "string"
+            },
+            "audience": {
+              "description": "Defaults to `sts.amazonaws.com`.",
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "A Cloudsmith API token.",
+          "type": "object",
+          "required": ["provider", "namespace", "service_slug", "audience"],
+          "additionalProperties": false,
+          "properties": {
+            "provider": { "const": "cloudsmith" },
+            "namespace": { "type": "string", "minLength": 1 },
+            "service_slug": { "type": "string", "minLength": 1 },
+            "audience": { "type": "string", "minLength": 1 },
+            "api_host": {
+              "description": "Defaults to `api.cloudsmith.io`.",
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "A Google Cloud access token, via workload identity federation.",
+          "type": "object",
+          "required": ["provider", "workload_identity_provider"],
+          "additionalProperties": false,
+          "properties": {
+            "provider": { "const": "gcp" },
+            "workload_identity_provider": {
+              "description": "eg: `projects/123/locations/global/workloadIdentityPools/my-pool/providers/my-provider`.",
+              "type": "string",
+              "minLength": 1
+            },
+            "service_account": {
+              "description": "The service account to impersonate, omit to use the federated token directly.",
+              "type": "string"
+            },
+            "audience": {
+              "description": "Defaults to `//iam.googleapis.com/<workload_identity_provider>`.",
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "secret": {
+      "description": "A secret plugins may use but never see: its value, or how to mint one with OIDC, & where it may be sent.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["value", "hosts"],
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "description": "The secret, usually an env var reference, eg: `${env:GITHUB_TOKEN}`.",
+              "type": "string",
+              "minLength": 1
+            },
+            "hosts": {
+              "description": "The only destinations the secret is ever sent to, requests carrying its placeholder anywhere else are blocked.",
+              "$ref": "#/$defs/networkRules",
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["oidc", "hosts"],
+          "additionalProperties": false,
+          "properties": {
+            "oidc": { "$ref": "#/$defs/oidc" },
+            "hosts": {
+              "description": "The only destinations the secret is ever sent to, requests carrying its placeholder anywhere else are blocked.",
+              "$ref": "#/$defs/networkRules",
+              "minItems": 1
+            }
+          }
+        }
+      ]
     }
   },
   "properties": {
@@ -136,6 +275,57 @@
           "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
         }
       ]
+    },
+    "secrets": {
+      "description": "Secrets that plugins may use without ever seeing them, by name. A repo's doup config references one in a plugin's `with` as `${secret:NAME}`, the plugin only ever sees a placeholder that doup's proxy swaps for the real value in the headers of requests to the secret's `hosts`. Names are snake_case, eg: `github_token`, set from the env as `DOUP_BOT_SECRETS__GITHUB_TOKEN__VALUE`.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": { "$ref": "#/$defs/secret" }
+    },
+    "network": {
+      "description": "Network access shared by every plugin of every repo.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deny": {
+          "description": "Destinations no plugin may ever reach, added to the `network.deny` of every plugin, eg: a cloud metadata endpoint.",
+          "$ref": "#/$defs/networkRules"
+        }
+      }
+    },
+    "proxy": {
+      "description": "The proxy that every plugin reaches the network through.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cache": {
+          "description": "The response cache shared by every plugin & every run of doup, kept in `$DOUP_CACHE_DIR/proxy` (by default `~/.cache/doup/proxy` or the OS's equivalent). `false` turns it off, `doup cache clear` empties it.",
+          "oneOf": [
+            { "$ref": "#/$defs/boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "max_size": {
+                  "description": "The most the cache may hold, in bytes.",
+                  "$ref": "#/$defs/positiveInteger",
+                  "default": 1073741824
+                },
+                "max_entry_size": {
+                  "description": "Responses larger than this many bytes are not cached.",
+                  "$ref": "#/$defs/positiveInteger",
+                  "default": 104857600
+                }
+              }
+            }
+          ]
+        },
+        "image": {
+          "description": "The image of the proxy run beside every container a plugin runs, defaults to `ghcr.io/brad-jones/doup/proxy:<doup's version>`. Eg: a locally built image, see `task build:proxy:image`.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
     },
     "repos": {
       "description": "A list of git repositories to update.",

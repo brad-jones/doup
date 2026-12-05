@@ -6,7 +6,9 @@ use crate::repo::RepoJob;
 use crate::report::{RepoReport, UpdateReport};
 use doup_config::bot::{Concurrency, DoupBotAuth, DoupBotConfigFile, DoupBotRepo, GitBackendKind, RepoEnv};
 use doup_config::repo::DoupRepoConfigFile;
+use doup_config::resolve::ResolveContext;
 use doup_git::{Git, GitCli, GitError, Grit, redact_url, same_repo};
+use doup_plugin_host::ProxySettings;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,6 +40,8 @@ pub struct Updater<L = WasmPlugins> {
   concurrency: Concurrency,
   /// Which env vars each repo's doup config may reference, see [`Self::repo_env`].
   repo_env: Arc<RepoEnv>,
+  /// The secrets & network every repo's plugins are resolved with, see [`Self::resolve_context`].
+  resolve: Arc<ResolveContext>,
   /// The bot config's shared auth, only used by [`Self::local`] as every repo given already has it applied.
   shared_auth: Option<DoupBotAuth>,
   dry_run: bool,
@@ -74,22 +78,26 @@ impl Updater<WasmPlugins> {
       targets,
       concurrency: Concurrency::default(),
       repo_env: Arc::default(),
+      resolve: Arc::default(),
       shared_auth: None,
       dry_run: false,
       plugins: WasmPlugins::default(),
     }
   }
 
-  /// Updates the repos in `config`, with its git backend, concurrency, repo env & shared auth.
+  /// Updates the repos in `config`, with its git backend, concurrency, repo env, shared auth, secrets, network & proxy.
   pub fn from_config(config: &DoupBotConfigFile) -> Self {
     let git = match config.git_backend {
       GitBackendKind::GitCli => Git::new(GitCli),
       GitBackendKind::Grit => Git::new(Grit),
     };
+    let proxy = ProxySettings::new(config.proxy.image.clone(), config.proxy.cache.options());
     Self::new(git, config.repos.clone())
       .concurrency(config.concurrency)
       .repo_env(config.repo_env.clone())
       .shared_auth(config.auth.clone())
+      .resolve_context(ResolveContext::from_bot(config))
+      .plugins(WasmPlugins::default().with_proxy(proxy))
   }
 }
 
@@ -113,6 +121,13 @@ impl<L: PluginLoader> Updater<L> {
     self
   }
 
+  /// The secrets each repo's plugins may reference as `${secret:NAME}` & the network every plugin is denied, from the
+  /// bot config. None by default.
+  pub fn resolve_context(mut self, context: ResolveContext) -> Self {
+    self.resolve = Arc::new(context);
+    self
+  }
+
   /// The auth [`Self::local`] clones with when none of the repos given has the local repo's origin, picked for that
   /// origin's kind as with [`DoupBotAuth::for_origin`].
   pub fn shared_auth(mut self, auth: Option<DoupBotAuth>) -> Self {
@@ -122,8 +137,8 @@ impl<L: PluginLoader> Updater<L> {
 
   /// Loads plugins with `plugins` rather than as WASM modules.
   pub fn plugins<M: PluginLoader>(self, plugins: M) -> Updater<M> {
-    let Self { git, targets, concurrency, repo_env, shared_auth, dry_run, .. } = self;
-    Updater { git, targets, concurrency, repo_env, shared_auth, dry_run, plugins }
+    let Self { git, targets, concurrency, repo_env, resolve, shared_auth, dry_run, .. } = self;
+    Updater { git, targets, concurrency, repo_env, resolve, shared_auth, dry_run, plugins }
   }
 
   /// Updates only the repo checked out at, or above, `dir` instead: "local mode".
@@ -171,7 +186,7 @@ impl<L: PluginLoader> Updater<L> {
   /// Never fails as a whole: every error is confined to the repo, dependency or action it hit & recorded
   /// in the report, so one bad repo never stops the others. Must be called within a tokio runtime.
   pub async fn run(self) -> UpdateReport {
-    let Self { git, targets, concurrency, repo_env, dry_run, plugins, .. } = self;
+    let Self { git, targets, concurrency, repo_env, resolve, dry_run, plugins, .. } = self;
     info!(repos = targets.len(), dry_run, "updating repos");
 
     let plugins = Arc::new(plugins);
@@ -188,6 +203,7 @@ impl<L: PluginLoader> Updater<L> {
         env_scope,
         config_dir,
         repo_env: repo_env.clone(),
+        resolve: resolve.clone(),
         origin: origin.clone(),
         git: git.clone(),
         plugins: plugins.clone(),

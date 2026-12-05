@@ -115,12 +115,17 @@ mod tests {
 
   #[test]
   fn nothing_is_granted_until_asked_for() {
-    let policy = SessionPolicy::new().http(HttpPolicy::Allowed);
-    let mut state = HostState::new(policy).unwrap();
+    let session = doup_proxy::session::Session::new(
+      doup_proxy::spec::SessionSpec { id: "test".into(), allow: vec![], deny: vec![], cache: false, secrets: vec![] },
+      doup_proxy::session::SessionOptions::default(),
+    )
+    .unwrap();
+    let proxied = HttpPolicy::Proxied(Arc::new(session));
+    let mut state = HostState::new(SessionPolicy::new().http(proxied.clone())).unwrap();
     assert_eq!(state.http_hooks.http_policy, HttpPolicy::Denied);
 
     state.grant();
-    assert_eq!(state.http_hooks.http_policy, HttpPolicy::Allowed);
+    assert_eq!(state.http_hooks.http_policy, proxied);
   }
 
   #[test]

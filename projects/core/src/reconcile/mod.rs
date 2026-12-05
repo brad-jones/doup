@@ -254,7 +254,7 @@ mod tests {
   const ORPHAN: &str = "doup/cargo/next/orphan-1234";
 
   fn plugin() -> DoupRepoPlugin {
-    DoupRepoPlugin { plugin: "./cargo.wasm".to_string(), registry: None, with: None }
+    DoupRepoPlugin { plugin: "./cargo.wasm".to_string(), registry: None, with: None, network: None }
   }
 
   fn dependency() -> Dependency {

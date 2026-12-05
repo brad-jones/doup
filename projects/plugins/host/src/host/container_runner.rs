@@ -3,16 +3,36 @@
 //! Containers are managed with [testcontainers], which despite the name is simply an ergonomic
 //! wrapper around the Docker API that suits our "start, wait for exit, collect output, remove"
 //! lifecycle. The usual `DOCKER_HOST` etc. environment variables are honoured.
+//!
+//! A container never reaches the network directly. With [`ContainerNetwork::Proxied`] a [`SidecarProxy`] is started
+//! first, on a new internal network that only the container & the proxy are on, & the container reaches everything
+//! through it, see [`crate::network`]. Otherwise the container has no network at all.
 
 use super::state::host_api::{self, RunOutput, RunRequest};
+use doup_proxy::spec::{CacheOptions, GithubIdToken, ProxyConfig, ProxyEvent, SessionSpec};
+use doup_proxy::{CA_CERT_PATH, CACHE_DIR as PROXY_CACHE_DIR, PROXY_ALIAS};
+use futures_util::StreamExt;
+use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
+use testcontainers::bollard::Docker;
+use testcontainers::bollard::container::LogOutput;
+use testcontainers::bollard::models::{
+  ContainerCreateBody, EndpointSettings, HostConfig, Mount as DockerMount, MountType, NetworkConnectRequest,
+  NetworkCreateRequest, NetworkingConfig,
+};
+use testcontainers::bollard::query_parameters::{AttachContainerOptions, CreateImageOptions, RemoveContainerOptions};
 use testcontainers::core::logs::LogFrame;
 use testcontainers::core::wait::ExitWaitStrategy;
 use testcontainers::core::{AccessMode, Mount, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
-use tracing::debug;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::sync::{OnceCell, oneshot};
+use tracing::{debug, warn};
 
 /// Where the guest's workspace is mounted inside the container.
 const WORKSPACE_DIR: &str = "/workspace";
@@ -29,6 +49,15 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How much of a failed command's stderr is included in the error returned to the guest.
 const MAX_ERROR_STDERR: usize = 4096;
 
+/// The longest a sidecar proxy may take to start, including pulling its image.
+const PROXY_START_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Isolated bridge gateways, which keep a plugin's network from reaching the host, came with Docker Engine 28.
+const MIN_DOCKER_MAJOR: u64 = 28;
+
+/// Everything doup creates in docker is labelled with this.
+const MANAGED_LABEL: (&str, &str) = ("dev.doup.managed", "true");
+
 /// Every way running a container can fail.
 #[derive(Debug, thiserror::Error)]
 pub enum ContainerError {
@@ -42,6 +71,10 @@ pub enum ContainerError {
   /// Boxed as a `TestcontainersError` is large and would bloat every `Result`.
   #[error("failed to {action} {image}")]
   Runtime { image: String, action: &'static str, source: Box<testcontainers::TestcontainersError> },
+
+  /// The container's sidecar proxy could not be started.
+  #[error("failed to start the proxy for {image}")]
+  Proxy { image: String, source: Box<ProxyError> },
 
   /// The command ran but did not exit successfully, `code` is none if the runtime didn't report one.
   #[error(
@@ -57,7 +90,7 @@ impl From<ContainerError> for host_api::RunError {
     match error {
       ContainerError::NotPermitted => Self::NotPermitted,
       ContainerError::EmptyCommand => Self::InvalidRequest(error.to_string()),
-      ContainerError::Runtime { .. } => Self::Runtime(error_chain(&error)),
+      ContainerError::Runtime { .. } | ContainerError::Proxy { .. } => Self::Runtime(error_chain(&error)),
       ContainerError::Exited { code, stdout, stderr, .. } => {
         Self::Exited(host_api::RunExit { code, stdout, stderr: tail(stderr.trim_end(), MAX_ERROR_STDERR).to_string() })
       }
@@ -77,7 +110,59 @@ pub enum ContainerPolicy {
     /// The name of the plugin running the containers, attached to the log output of each one.
     plugin: String,
     mounts: ContainerMounts,
+    /// How the containers reach the network.
+    network: ContainerNetwork,
   },
+}
+
+/// How a container reaches the network.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum ContainerNetwork {
+  /// Not at all.
+  #[default]
+  None,
+
+  /// Only through a sidecar proxy, see [`Sidecar`].
+  Proxied(Arc<Sidecar>),
+}
+
+/// The sidecar proxy run beside every container, see [`crate::network`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sidecar {
+  /// The plugin running the containers, attached to the proxy's logs.
+  pub plugin: String,
+  /// The proxy's image.
+  pub image: String,
+  /// The plugin's view of the network.
+  pub session: SessionSpec,
+  /// The shared response cache's dir on the host & its limits, `None` when it's off.
+  pub cache: Option<(PathBuf, CacheOptions)>,
+  /// For OIDC secrets.
+  pub id_token: Option<GithubIdToken>,
+}
+
+/// Every way starting a sidecar proxy can fail.
+#[derive(Debug, thiserror::Error)]
+pub enum ProxyError {
+  #[error("failed to {action}")]
+  Docker { action: &'static str, source: testcontainers::bollard::errors::Error },
+
+  #[error(
+    "Docker Engine {MIN_DOCKER_MAJOR} or newer is needed to isolate plugin containers from the host, found {version}"
+  )]
+  DockerTooOld { version: String },
+
+  #[error("the proxy has no address on its network")]
+  NoAddress,
+
+  #[error("the proxy did not start: {0}")]
+  NotReady(String),
+
+  #[error("timed out starting the proxy")]
+  Timeout,
+
+  #[error("failed to talk to the proxy")]
+  Io(#[from] std::io::Error),
 }
 
 /// The host directories mounted into every container a guest runs.
@@ -103,17 +188,32 @@ pub struct ContainerMounts {
 
 /// Runs `request` to completion, as permitted by `policy`.
 pub async fn run(policy: &ContainerPolicy, request: RunRequest) -> Result<RunOutput, ContainerError> {
-  let ContainerPolicy::Allowed { plugin, mounts } = policy else {
+  let ContainerPolicy::Allowed { plugin, mounts, network } = policy else {
     return Err(ContainerError::NotPermitted);
   };
   if request.command.is_empty() {
     return Err(ContainerError::EmptyCommand);
   }
 
-  let container = start(plugin, mounts, &request).await.map_err(runtime_error(&request, "run"))?;
-  let output = collect(&container, &request).await;
-  if let Err(err) = container.rm().await {
-    eprintln!("warning: failed to remove container for {}: {err}", request.image);
+  let proxy = match network {
+    ContainerNetwork::None => None,
+    ContainerNetwork::Proxied(sidecar) => Some(
+      SidecarProxy::start(sidecar)
+        .await
+        .map_err(|source| ContainerError::Proxy { image: request.image.clone(), source: Box::new(source) })?,
+    ),
+  };
+  let output = async {
+    let container = start(plugin, mounts, &request, proxy.as_ref()).await.map_err(runtime_error(&request, "run"))?;
+    let output = collect(&container, &request).await;
+    if let Err(err) = container.rm().await {
+      warn!(image = %request.image, error = &err as &dyn std::error::Error, "failed to remove a container");
+    }
+    output
+  }
+  .await;
+  if let Some(proxy) = proxy {
+    proxy.stop().await;
   }
   output
 }
@@ -123,6 +223,7 @@ async fn start(
   plugin: &str,
   mounts: &ContainerMounts,
   request: &RunRequest,
+  proxy: Option<&SidecarProxy>,
 ) -> testcontainers::core::error::Result<ContainerAsync<GenericImage>> {
   let (name, tag) = split_image(&request.image);
   let mut image = GenericImage::new(name, tag).with_wait_for(WaitFor::exit(ExitWaitStrategy::new()));
@@ -143,11 +244,289 @@ async fn start(
   for (key, value) in &request.env {
     container = container.with_env_var(key, value);
   }
+  container = match proxy {
+    // Its only route anywhere is the proxy, set last so the plugin can't point the container elsewhere.
+    Some(proxy) => {
+      for (key, value) in doup_proxy::proxy_env() {
+        container = container.with_env_var(key, value);
+      }
+      container.with_network(proxy.network()).with_mount(
+        Mount::bind_mount(path_str(proxy.ca_file.path()), CA_CERT_PATH).with_access_mode(AccessMode::ReadOnly),
+      )
+    }
+    None => container.with_network("none"),
+  };
   if let Some(user) = workspace_owner(&mounts.workspace) {
     container = container.with_user(user);
   }
 
   container.start().await
+}
+
+/// A [`Sidecar`] proxy that's running, on a network of its own. Must be [`Self::stop`]ped, one that's dropped instead
+/// (eg: the run was cancelled) is removed in the background, as well as it can be.
+struct SidecarProxy {
+  docker: Docker,
+  /// The internal network the proxy & the container it serves are on, `None` once removed.
+  network: Option<String>,
+  container: Option<String>,
+  /// The proxy's stdin, it stops once this is closed. In a mutex only to make it `Sync`.
+  stdin: Option<tokio::sync::Mutex<Pin<Box<dyn AsyncWrite + Send>>>>,
+  /// The proxy's CA certificate, mounted into the container it serves.
+  ca_file: tempfile::NamedTempFile,
+}
+
+/// Whether the Docker Engine is new enough, checked once per process.
+static DOCKER_CHECKED: OnceCell<()> = OnceCell::const_new();
+
+impl SidecarProxy {
+  async fn start(sidecar: &Sidecar) -> Result<Self, ProxyError> {
+    let docker_error = |action| move |source| ProxyError::Docker { action, source };
+    let docker = Docker::connect_with_defaults().map_err(docker_error("connect to docker"))?;
+    DOCKER_CHECKED
+      .get_or_try_init(|| async {
+        let version = docker.version().await.map_err(docker_error("get the docker version"))?;
+        let version = version.version.unwrap_or_default();
+        let major = version.split('.').next().and_then(|major| major.parse::<u64>().ok());
+        match major {
+          Some(major) if major >= MIN_DOCKER_MAJOR => Ok(()),
+          _ => Err(ProxyError::DockerTooOld { version }),
+        }
+      })
+      .await?;
+
+    // Everything that can fail without leaving anything behind comes before the network is created.
+    let ca_file = tempfile::NamedTempFile::new()?;
+    let random = doup_config::resolve::new_placeholder();
+    let network = format!("doup-{}", &random[doup_proxy::PLACEHOLDER_PREFIX.len()..][..12]);
+    docker
+      .create_network(NetworkCreateRequest {
+        name: network.clone(),
+        internal: Some(true),
+        labels: Some(HashMap::from([(MANAGED_LABEL.0.to_string(), MANAGED_LABEL.1.to_string())])),
+        // Otherwise the host has an address on the network & the container could reach its services directly.
+        options: Some(HashMap::from([
+          ("com.docker.network.bridge.gateway_mode_ipv4".to_string(), "isolated".to_string()),
+          ("com.docker.network.bridge.gateway_mode_ipv6".to_string(), "isolated".to_string()),
+        ])),
+        ..Default::default()
+      })
+      .await
+      .map_err(docker_error("create the plugin's network"))?;
+
+    let mut proxy = Self { docker, network: Some(network), container: None, stdin: None, ca_file };
+    match tokio::time::timeout(PROXY_START_TIMEOUT, proxy.run(sidecar)).await {
+      Ok(Ok(())) => Ok(proxy),
+      Ok(Err(err)) => {
+        proxy.stop().await;
+        Err(err)
+      }
+      Err(_) => {
+        proxy.stop().await;
+        Err(ProxyError::Timeout)
+      }
+    }
+  }
+
+  /// The internal network the proxy & the container it serves are on.
+  fn network(&self) -> &str {
+    self.network.as_deref().unwrap_or_default()
+  }
+
+  /// Runs the proxy, returning once it's ready.
+  async fn run(&mut self, sidecar: &Sidecar) -> Result<(), ProxyError> {
+    let docker_error = |action| move |source| ProxyError::Docker { action, source };
+    let network = self.network().to_string();
+    if self.docker.inspect_image(&sidecar.image).await.is_err() {
+      let (from_image, tag) = split_image(&sidecar.image);
+      let options = CreateImageOptions {
+        from_image: Some(from_image.to_string()),
+        tag: Some(tag.to_string()),
+        ..Default::default()
+      };
+      let mut pull = self.docker.create_image(Some(options), None, None);
+      while let Some(progress) = pull.next().await {
+        progress.map_err(docker_error("pull the proxy's image"))?;
+      }
+    }
+
+    let cache = sidecar.cache.as_ref();
+    let config = ContainerCreateBody {
+      image: Some(sidecar.image.clone()),
+      labels: Some(HashMap::from([(MANAGED_LABEL.0.to_string(), MANAGED_LABEL.1.to_string())])),
+      // As the cache's owner, so what it writes there stays owned by them.
+      user: Some(cache.and_then(|(dir, _)| workspace_owner(dir)).unwrap_or_else(|| "65534:65534".to_string())),
+      attach_stdin: Some(true),
+      attach_stdout: Some(true),
+      attach_stderr: Some(true),
+      open_stdin: Some(true),
+      stdin_once: Some(true),
+      tty: Some(false),
+      host_config: Some(HostConfig {
+        network_mode: Some(network.clone()),
+        cap_drop: Some(vec!["ALL".to_string()]),
+        security_opt: Some(vec!["no-new-privileges".to_string()]),
+        readonly_rootfs: Some(true),
+        mounts: cache.map(|(dir, _)| {
+          vec![DockerMount {
+            target: Some(PROXY_CACHE_DIR.to_string()),
+            source: Some(path_str(dir)),
+            typ: Some(MountType::BIND),
+            read_only: Some(false),
+            ..Default::default()
+          }]
+        }),
+        ..Default::default()
+      }),
+      networking_config: Some(NetworkingConfig {
+        endpoints_config: Some(HashMap::from([(
+          network.clone(),
+          EndpointSettings { aliases: Some(vec![PROXY_ALIAS.to_string()]), ..Default::default() },
+        )])),
+      }),
+      ..Default::default()
+    };
+    let id = self
+      .docker
+      .create_container(None::<testcontainers::bollard::query_parameters::CreateContainerOptions>, config)
+      .await
+      .map_err(docker_error("create the proxy's container"))?
+      .id;
+    self.container = Some(id.clone());
+    // Its route to the internet.
+    let bridge = NetworkConnectRequest { container: id.clone(), endpoint_config: None };
+    self.docker.connect_network("bridge", bridge).await.map_err(docker_error("connect the proxy to the internet"))?;
+
+    let options =
+      AttachContainerOptions { stdin: true, stdout: true, stderr: true, stream: true, ..Default::default() };
+    let attached =
+      self.docker.attach_container(&id, Some(options)).await.map_err(docker_error("attach to the proxy"))?;
+    self.stdin = Some(tokio::sync::Mutex::new(attached.input));
+    let ready = forward_events(sidecar.plugin.clone(), attached.output);
+    self.docker.start_container(&id, None).await.map_err(docker_error("start the proxy"))?;
+
+    let inspected = self.docker.inspect_container(&id, None).await.map_err(docker_error("inspect the proxy"))?;
+    let endpoint = inspected.network_settings.and_then(|settings| settings.networks?.remove(&network));
+    let address = endpoint
+      .and_then(|endpoint| endpoint.ip_address.filter(|ip| !ip.is_empty()).or(endpoint.global_ipv6_address))
+      .and_then(|ip| ip.parse().ok())
+      .ok_or(ProxyError::NoAddress)?;
+
+    // The config holds secrets, so it only ever goes over stdin, never in the env or args.
+    let config = ProxyConfig {
+      listen_address: address,
+      port: doup_proxy::PROXY_PORT,
+      session: sidecar.session.clone(),
+      cache: cache.map(|(_, options)| *options),
+      id_token: sidecar.id_token.clone(),
+    };
+    let mut line = serde_json::to_vec(&config).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    let mut stdin = self.stdin.as_ref().ok_or(ProxyError::NotReady("its stdin is closed".into()))?.lock().await;
+    stdin.write_all(&line).await?;
+    stdin.flush().await?;
+    drop(stdin);
+
+    let ca = ready.await.unwrap_or_else(|_| Err("it exited".to_string())).map_err(ProxyError::NotReady)?;
+    self.ca_file.write_all(ca.as_bytes())?;
+    self.ca_file.flush()?;
+    readable_by_all(self.ca_file.path())?;
+    Ok(())
+  }
+
+  /// Stops & removes the proxy & its network. Never fails, what can't be removed is logged.
+  async fn stop(mut self) {
+    if let Some(stdin) = self.stdin.take() {
+      let _ = stdin.into_inner().shutdown().await;
+    }
+    remove(&self.docker, self.container.take(), self.network.take()).await;
+  }
+}
+
+impl Drop for SidecarProxy {
+  fn drop(&mut self) {
+    let (container, network) = (self.container.take(), self.network.take());
+    if (container.is_some() || network.is_some())
+      && let Ok(runtime) = tokio::runtime::Handle::try_current()
+    {
+      let docker = self.docker.clone();
+      runtime.spawn(async move { remove(&docker, container, network).await });
+    }
+  }
+}
+
+/// Removes a proxy's container & network, logging what can't be removed.
+async fn remove(docker: &Docker, container: Option<String>, network: Option<String>) {
+  if let Some(id) = container {
+    let options = RemoveContainerOptions { force: true, ..Default::default() };
+    if let Err(err) = docker.remove_container(&id, Some(options)).await {
+      warn!(container = %id, error = &err as &dyn std::error::Error, "failed to remove a proxy container");
+    }
+  }
+  if let Some(network) = network
+    && let Err(err) = docker.remove_network(&network).await
+  {
+    warn!(network = %network, error = &err as &dyn std::error::Error, "failed to remove a plugin network");
+  }
+}
+
+/// Reads the proxy's events: its CA certificate (or why it failed) once it's ready, then its logs.
+fn forward_events(
+  plugin: String,
+  mut output: Pin<
+    Box<dyn futures_util::Stream<Item = Result<LogOutput, testcontainers::bollard::errors::Error>> + Send>,
+  >,
+) -> oneshot::Receiver<Result<String, String>> {
+  let (ready, receiver) = oneshot::channel();
+  tokio::spawn(async move {
+    let mut ready = Some(ready);
+    let mut buffer = Vec::new();
+    while let Some(Ok(output)) = output.next().await {
+      match output {
+        LogOutput::StdOut { message } => {
+          buffer.extend_from_slice(&message);
+          while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            match serde_json::from_slice::<ProxyEvent>(&line) {
+              Ok(ProxyEvent::Ready { ca_cert_pem, .. }) => {
+                if let Some(ready) = ready.take() {
+                  let _ = ready.send(Ok(ca_cert_pem));
+                }
+              }
+              Ok(ProxyEvent::Log(entry)) => doup_proxy::session::trace(&plugin, &entry),
+              Ok(ProxyEvent::Error { message }) => match ready.take() {
+                Some(ready) => _ = ready.send(Err(message)),
+                None => warn!(plugin, "the proxy failed: {message}"),
+              },
+              Err(_) => debug!(plugin, "proxy: {}", String::from_utf8_lossy(&line).trim_end()),
+            }
+          }
+        }
+        LogOutput::StdErr { message } => {
+          for line in String::from_utf8_lossy(&message).lines().filter(|line| !line.trim().is_empty()) {
+            debug!(plugin, "proxy: {line}");
+          }
+        }
+        _ => {}
+      }
+    }
+    if let Some(ready) = ready.take() {
+      let _ = ready.send(Err("it exited before it was ready".to_string()));
+    }
+  });
+  receiver
+}
+
+/// The CA certificate is read by the container as whoever it runs as.
+#[cfg(unix)]
+fn readable_by_all(path: &Path) -> std::io::Result<()> {
+  use std::os::unix::fs::PermissionsExt;
+  std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
+}
+
+#[cfg(not(unix))]
+fn readable_by_all(_path: &Path) -> std::io::Result<()> {
+  Ok(())
 }
 
 /// Reads the output of an exited container, failing if its command exited with a non-zero code.
@@ -313,6 +692,7 @@ mod tests {
         init_access: AccessMode::ReadOnly,
         cache: cache.path().to_path_buf(),
       },
+      network: ContainerNetwork::None,
     };
 
     let output = run(&policy, request(&["sh", "/container-init/run.sh"])).await.unwrap();
@@ -352,9 +732,68 @@ mod tests {
         init_access: AccessMode::ReadOnly,
         cache: cache.path().to_path_buf(),
       },
+      network: ContainerNetwork::None,
     };
 
     let err = run(&policy, request(&["sh", "-c", "echo oops >&2; exit 3"])).await.unwrap_err();
     assert!(matches!(&err, ContainerError::Exited { code: Some(3), stderr, .. } if stderr == "oops\n"), "{err}");
+  }
+
+  /// Needs the proxy's image, eg: `DOUP_TEST_PROXY_IMAGE=ghcr.io/brad-jones/doup/proxy:<version>` after
+  /// `task build:proxy:image`.
+  #[tokio::test]
+  async fn proxied_containers_only_reach_the_network_through_their_proxy() {
+    let Ok(image) = std::env::var("DOUP_TEST_PROXY_IMAGE") else {
+      eprintln!("skipped, DOUP_TEST_PROXY_IMAGE is unset");
+      return;
+    };
+    if !docker_available().await {
+      return;
+    }
+    let (workspace, init, cache, proxy_cache) = (
+      tempfile::tempdir().unwrap(),
+      tempfile::tempdir().unwrap(),
+      tempfile::tempdir().unwrap(),
+      tempfile::tempdir().unwrap(),
+    );
+    let sidecar = Sidecar {
+      plugin: "test".to_string(),
+      image,
+      session: SessionSpec {
+        id: "test".into(),
+        allow: vec!["allowed.example".into()],
+        deny: vec![],
+        cache: true,
+        secrets: vec![],
+      },
+      cache: Some((proxy_cache.path().to_path_buf(), CacheOptions::default())),
+      id_token: None,
+    };
+    let policy = ContainerPolicy::Allowed {
+      plugin: "test".to_string(),
+      mounts: ContainerMounts {
+        workspace: workspace.path().to_path_buf(),
+        workspace_access: AccessMode::ReadWrite,
+        init: init.path().to_path_buf(),
+        init_access: AccessMode::ReadOnly,
+        cache: cache.path().to_path_buf(),
+      },
+      network: ContainerNetwork::Proxied(Arc::new(sidecar)),
+    };
+
+    let script = "head -1 $SSL_CERT_FILE; echo $HTTP_PROXY; wget -q -O- http://denied.example/ 2>&1; \
+      env -u http_proxy -u HTTP_PROXY wget -T 3 -q -O- http://1.1.1.1/ >/dev/null 2>&1 || echo direct-failed";
+    let output = run(&policy, request(&["sh", "-c", script])).await.unwrap();
+    assert!(output.stdout.contains("-----BEGIN CERTIFICATE-----"), "{}", output.stdout);
+    assert!(output.stdout.contains("http://doup-proxy:3128"), "{}", output.stdout);
+    assert!(output.stdout.contains("403"), "{}", output.stdout);
+    assert!(output.stdout.contains("direct-failed"), "{}", output.stdout);
+
+    // The proxy & its network are gone.
+    let docker = testcontainers::bollard::Docker::connect_with_defaults().unwrap();
+    let filters = HashMap::from([("label".to_string(), vec!["dev.doup.managed=true".to_string()])]);
+    let options = testcontainers::bollard::query_parameters::ListNetworksOptions { filters: Some(filters) };
+    let networks = docker.list_networks(Some(options)).await.unwrap();
+    assert!(networks.iter().all(|network| !network.name.as_deref().unwrap_or_default().starts_with("doup-")));
   }
 }

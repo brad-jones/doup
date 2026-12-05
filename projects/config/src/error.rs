@@ -97,6 +97,17 @@ pub enum ConfigError {
 
   #[error("lock file version {version} is not supported, it was probably written by a newer doup")]
   UnsupportedLockVersion { version: u64 },
+
+  /// `pointer` is the JSON pointer of the value holding the reference, eg: `/with/github_token`.
+  #[error("secret '{name}', referenced by plugin '{plugin}' at '{pointer}', is not one of the bot config's `secrets`")]
+  UnknownSecret { name: String, plugin: String, pointer: String },
+
+  #[error("plugin '{plugin}' references secrets, so it needs network access, but its `network` is false")]
+  SecretsNeedNetwork { plugin: String },
+
+  /// `pointer` is the JSON pointer of the rule, eg: `/network/deny/0`.
+  #[error("invalid network rule in the config at '{pointer}'")]
+  InvalidNetworkRule { pointer: String, source: doup_proxy::rules::RuleError },
 }
 
 /// Why a config does not match its schema, see [`ConfigError::Schema`].

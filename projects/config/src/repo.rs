@@ -1,6 +1,8 @@
 use super::ConfigError;
-use super::file::ConfigFile;
+use super::file::{ConfigFile, View};
+use super::interpolate;
 use super::lock::LOCK_FILE_NAME;
+use super::network::{PluginNetwork, check_rules};
 use jsonschema::ValidationError;
 use semver::VersionReq;
 use serde::{Deserialize, Serialize};
@@ -23,7 +25,7 @@ pub struct DoupRepoConfigFile {
   schema_uri: Option<String>,
 
   /// An untyped property bag shared by every plugin. In the resolved view (see
-  /// [`View::Resolved`](crate::file::View::Resolved)) it has been merged into the `with` of the platform & every
+  /// [`View::Resolved`]) it has been merged into the `with` of the platform & every
   /// ecosystem, whose own keys win. eg: a `github_token` needed by several plugins can be given once here.
   /// Plugins ignore keys they don't know.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,8 +59,15 @@ pub struct DoupRepoPlugin {
 
   /// An optional untyped property bag, this will be passed as a JSON string over the WIT contract.
   /// The plugin is then free to deserialize, validate & do what it wishes with it's own config.
+  ///
+  /// Its strings may reference the bot config's secrets as `${secret:NAME}`, which the plugin only ever sees as a
+  /// placeholder, see [`crate::resolve`].
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub with: Option<serde_json::Map<String, serde_json::Value>>,
+
+  /// Where the plugin may reach on the network, `None` being the default: every public destination.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub network: Option<PluginNetwork>,
 }
 
 /// What [`DoupRepoPlugin::plugin`] refers to, see [`DoupRepoPlugin::reference`].
@@ -167,6 +176,8 @@ impl ConfigFile for DoupRepoConfigFile {
 
   const STOP_AT_GIT_ROOT: bool = true;
 
+  const SECRET_REFS: bool = true;
+
   const VALIDATE: for<'i> fn(&'i Value) -> Result<(), ValidationError<'i>> = Schema::validate;
 
   fn source(&self) -> Option<&Path> {
@@ -175,6 +186,25 @@ impl ConfigFile for DoupRepoConfigFile {
 
   fn set_source(&mut self, path: PathBuf) {
     self.source = Some(path)
+  }
+
+  /// Checks every `${secret:...}` reference is well formed & every network rule is valid.
+  fn hydrate(&mut self, _base_dir: Option<&Path>, view: View) -> Result<(), ConfigError> {
+    if let Some(with) = &self.with {
+      interpolate::check_secret_refs(&serde_json::Value::Object(with.clone()), "/with")?;
+    }
+    let plugins = std::iter::once(("/platform".to_string(), &self.platform))
+      .chain(self.ecosystems.iter().enumerate().map(|(index, plugin)| (format!("/ecosystems/{index}"), plugin)));
+    for (pointer, plugin) in plugins {
+      if let Some(with) = &plugin.with {
+        interpolate::check_secret_refs(&serde_json::Value::Object(with.clone()), &format!("{pointer}/with"))?;
+      }
+      if let Some(PluginNetwork::On(rules)) = &plugin.network {
+        check_rules(&rules.allow, &format!("{pointer}/network/allow"), view)?;
+        check_rules(&rules.deny, &format!("{pointer}/network/deny"), view)?;
+      }
+    }
+    Ok(())
   }
 
   /// Merges the top-level `with` into every plugin's `with`, shallowly: a plugin's own key replaces the shared one
@@ -214,7 +244,12 @@ ecosystems:
 ";
 
   fn plugin(plugin: &str, with: Option<Value>) -> DoupRepoPlugin {
-    DoupRepoPlugin { plugin: plugin.into(), registry: None, with: with.map(|v| v.as_object().unwrap().clone()) }
+    DoupRepoPlugin {
+      plugin: plugin.into(),
+      registry: None,
+      with: with.map(|v| v.as_object().unwrap().clone()),
+      network: None,
+    }
   }
 
   #[test]
@@ -568,5 +603,45 @@ ecosystems:
     file.write_str("").unwrap();
     let err = DoupRepoConfigFile::from_file(file.path()).unwrap_err();
     assert!(matches!(err, crate::ConfigError::UnsupportedExtension { ref path } if path == file.path()), "{err:?}");
+  }
+
+  #[test]
+  fn secret_refs_and_networks_load_but_env_vars_cannot_add_secret_refs() {
+    use crate::network::{NetworkRules, PluginNetwork};
+
+    let dir = TempDir::new().unwrap();
+    let config = json!({
+      "with": { "github_token": "${secret:github_token}", "sneaky": "${env:SNEAKY}" },
+      "platform": { "use": "doup:github@1", "network": { "allow": ["api.github.com"], "cache": false } },
+      "ecosystems": [{ "use": "doup:cargo@1", "network": false }],
+    });
+    dir.child("doup.json").write_str(&config.to_string()).unwrap();
+    let vars = |name: &str| (name == "SNEAKY").then(|| "${secret:other}".to_string());
+    let loaded = load_with_env::<DoupRepoConfigFile>(Some(dir.path()), Value::Null, Vars::new(&vars)).unwrap();
+
+    let platform = &loaded.merged.platform;
+    assert_eq!(platform.with.as_ref().unwrap()["github_token"], "${secret:github_token}");
+    assert_eq!(platform.with.as_ref().unwrap()["sneaky"], "$${secret:other}");
+    let rules = NetworkRules { allow: vec!["api.github.com".into()], deny: vec![], cache: Some(false) };
+    assert_eq!(platform.network, Some(PluginNetwork::On(rules)));
+    assert_eq!(loaded.merged.ecosystems[0].network, Some(PluginNetwork::Off));
+  }
+
+  #[test]
+  fn malformed_secret_refs_and_rules_are_rejected() {
+    let config = |platform: Value| json!({ "platform": platform, "ecosystems": [{ "use": "doup:cargo" }] }).to_string();
+    let err = DoupRepoConfigFile::from_json(&config(json!({ "use": "doup:github", "with": { "t": "${secret:Bad}" } })))
+      .unwrap_err();
+    assert!(
+      matches!(err, ConfigError::InvalidInterpolation { ref pointer, .. } if pointer == "/platform/with/t"),
+      "{err}"
+    );
+
+    let err = DoupRepoConfigFile::from_json(&config(json!({ "use": "doup:github", "network": { "allow": ["a b"] } })))
+      .unwrap_err();
+    assert!(
+      matches!(err, ConfigError::InvalidNetworkRule { ref pointer, .. } if pointer == "/platform/network/allow/0"),
+      "{err}"
+    );
   }
 }

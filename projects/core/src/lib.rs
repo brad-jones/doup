@@ -21,6 +21,7 @@
 //!
 //! Progress is reported through [`tracing`], see the README for the spans & fields used.
 
+pub mod cache;
 pub mod content;
 mod error;
 pub mod fingerprint;

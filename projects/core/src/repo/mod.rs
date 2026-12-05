@@ -12,6 +12,7 @@ use doup_config::bot::{DoupBotRepo, DoupBotRepoAuth, HttpsAuth, RepoEnv, SshAuth
 use doup_config::file::ConfigFile;
 use doup_config::lock::{DoupLockFile, LOCK_FILE_NAME};
 use doup_config::repo::{DoupRepoConfigFile, DoupRepoPlugin};
+use doup_config::resolve::{ResolveContext, resolve_plugin};
 use doup_git::{Auth, CloneOptions, ClonedRepo, DOUP_BRANCH_PREFIX, Git, GitError, UpdateBranch};
 use doup_plugin_host::ecosystem_plugin::Dependency;
 use execute::{Executor, Permits};
@@ -35,6 +36,8 @@ pub(crate) struct RepoJob<L> {
   pub(crate) config_dir: Option<PathBuf>,
   /// Which env vars the repo's config may reference.
   pub(crate) repo_env: Arc<RepoEnv>,
+  /// The bot config's secrets & network, that the repo's plugins are resolved with.
+  pub(crate) resolve: Arc<ResolveContext>,
   pub(crate) origin: String,
   pub(crate) git: Git,
   pub(crate) plugins: Arc<L>,
@@ -153,14 +156,19 @@ impl<L: PluginLoader> RepoJob<L> {
 
   async fn load_plugins(&self, config: &RepoConfig) -> Result<Plugins<L::Platform, L::Ecosystem>, RepoError> {
     let RepoConfig { merged: config, literal, context } = config;
+    // Secrets are swapped for placeholders, fresh for this repo, before any plugin sees its config.
+    let resolve = |plugin| resolve_plugin(plugin, &self.resolve).map_err(RepoError::Config);
+    let platform = resolve(&config.platform)?;
+    let ecosystems = config.ecosystems.iter().map(resolve).collect::<Result<Vec<_>, _>>()?;
+
     let platform = async {
       debug!(plugin = %config.platform.plugin, "loading platform plugin");
-      self.plugins.load_platform(&config.platform, context).await.map_err(|err| RepoError::LoadPlatform(err.into()))
+      self.plugins.load_platform(&platform, context).await.map_err(|err| RepoError::LoadPlatform(err.into()))
     };
-    let ecosystems = try_join_all(config.ecosystems.iter().map(|ecosystem| async move {
+    let ecosystems = try_join_all(config.ecosystems.iter().zip(&ecosystems).map(|(ecosystem, resolved)| async move {
       debug!(plugin = %ecosystem.plugin, "loading ecosystem plugin");
       let plugin =
-        self.plugins.load_ecosystem(ecosystem, context).await.map_err(|err| RepoError::LoadEcosystem(err.into()))?;
+        self.plugins.load_ecosystem(resolved, context).await.map_err(|err| RepoError::LoadEcosystem(err.into()))?;
       Ok((ecosystem.clone(), plugin))
     }));
     let (platform, ecosystems) = tokio::try_join!(platform, ecosystems)?;

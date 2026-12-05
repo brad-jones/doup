@@ -26,8 +26,10 @@ if !report.is_success() {
 }
 ```
 
-`Updater::new(git, repos)` builds one without a config file, and `.concurrency(..)` & `.plugins(..)` override the
-defaults. `run` never fails as a whole, see [Errors](#errors).
+`Updater::new(git, repos)` builds one without a config file, and `.concurrency(..)`, `.resolve_context(..)` (the secrets
+& `network.deny` plugins are resolved with) & `.plugins(..)` override the defaults. `Updater::from_config` also sets up
+the proxy plugins reach the network through from the bot config's `proxy`. `run` never fails as a whole, see
+[Errors](#errors).
 
 ## How a repo is updated
 
@@ -36,9 +38,11 @@ Every repo goes through the same pipeline, in its own tokio task:
 1. **Clone** the repo (depth 1) into a temp dir, with the auth from the bot config.
 2. **Load its config** (`doup.yaml`, plus `DOUP_REPO_*` & `DOUP_REPO_<index>_*` env overrides, see `doup-config`). In
    [local mode](#local-mode) this comes from the local checkout instead.
-3. **Load its plugins**, the platform & every ecosystem, concurrently. A bad config or module fails here, before any
-   work starts. Package plugins must be pinned by the repo's `doup.lock`, & are downloaded (or taken from the cache) by
-   one `PackageClient` shared by every repo, see `doup-plugin-host`.
+3. **Load its plugins**, the platform & every ecosystem, concurrently. Each is first resolved with
+   `doup_config::resolve::resolve_plugin`: its `${secret:...}` references become placeholders, fresh for this repo, & it
+   gets its network, see [doup-proxy](../proxy/README.md). A bad config or module fails here, before any work starts.
+   Package plugins must be pinned by the repo's `doup.lock`, & are downloaded (or taken from the cache) by one
+   `PackageClient` shared by every repo, see `doup-plugin-host`.
 4. **Discover** the dependencies, with every ecosystem concurrently.
 5. **Look up the versions** of every dependency, concurrently.
 6. **Observe** the repo's existing work, concurrently: inspect every `doup/` branch (who committed to it & whether it is
@@ -194,6 +198,10 @@ plugin inspects them all at once.
 Events are `info` for progress (eg: `update available`, `inspected branch` with `progress`, `planned` with `action` &
 `reason`, `done` with `url`), `debug` for detail, `warn` for problems that don't fail anything (eg: release notes
 couldn't be fetched) & `error` for failures, with the error in an `error` field.
+
+Every request a plugin makes is logged by its proxy on the `doup::proxy` target, with `plugin`, `method`, `url`,
+`status`, `cache`, `duration_ms` & `secrets_used`: `debug` when it was allowed, `warn` (with a `reason`) when it was
+denied or failed.
 
 ## Locking
 

@@ -104,7 +104,19 @@ auth: # optional, used by every repo without an `auth` of its own
     pass: ${env:GITHUB_TOKEN}
   ssh: # for every other repo
     key_path: /path/to/id_ed25519
-repo_env: [GITHUB_TOKEN] # env vars each repo's doup.yaml may reference; optional, defaults to none, or `allow_any`
+repo_env: [SOME_VAR] # env vars each repo's doup.yaml may reference; optional, defaults to none, or `allow_any`
+secrets: # optional, secrets plugins may use as `${secret:NAME}` but never see
+  github_token:
+    value: ${env:GITHUB_TOKEN}
+    hosts: [api.github.com, github.com, "*.githubusercontent.com"] # the only places it's ever sent
+  jfrog: # minted by the proxy from a GitHub Actions OIDC ID token, needs `id-token: write`
+    oidc: { provider: jfrog, url: https://acme.jfrog.io, provider_name: github }
+    hosts: [acme.jfrog.io]
+network: # optional
+  deny: [169.254.169.254] # no plugin may ever reach these, added to every plugin's `network.deny`
+proxy: # optional
+  cache: { max_size: 1073741824, max_entry_size: 104857600 } # the defaults, or `false` to turn it off
+  image: ghcr.io/brad-jones/doup/proxy:1.2.3 # defaults to the proxy image of this doup's version
 repos:
   # No auth: uses the top-level `auth.https` if given, otherwise the existing Git and SSH setup.
   - origin: https://github.com/owner/repo.git
@@ -145,24 +157,36 @@ repos:
   written, if that is where it came from.
 - Every `concurrency` limit must be 1 or more. As env values are strings, a string of digits is also accepted, eg:
   `DOUP_BOT_CONCURRENCY__REPOS=1`.
+- `secrets` are what plugins use instead of env vars, see [secrets & the network](#secrets--the-network). Names are
+  snake_case, eg: `DOUP_BOT_SECRETS__GITHUB_TOKEN__VALUE='${env:GITHUB_TOKEN}'` &
+  `DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__0=api.github.com`. Each is a `BotSecret`: a `value` or an `oidc` credential
+  (`azure`, `jfrog`, `aws`, `cloudsmith` or `gcp`, see the schema), & at least one of `hosts`.
+- `network.deny`, & every secret's `hosts`, are [network rules](../proxy/README.md#rules), checked when the config is
+  loaded (a rule using `${env:...}` only in the resolved view), failing with `ConfigError::InvalidNetworkRule`.
+- `proxy.cache` (a `ProxyCache`) is the response cache shared by every plugin & every run, in `$DOUP_CACHE_DIR/proxy`.
+  It takes `true`/`false` (or `"true"`/`"false"` from the env) or its limits in bytes.
 
 ## The repo config
 
 ```yaml
 $schema: https://raw.githubusercontent.com/brad-jones/doup/refs/heads/master/schemas/repo.schema.json
 with: # optional, shared by every plugin
-  github_token: ${env:GITHUB_TOKEN}
+  github_token: ${secret:github_token} # the plugin only ever sees a placeholder
 platform:
   use: doup:platform-plugin-github@0.1.0
   with:
     any: plugin specific config
+  network: # optional, every public destination by default
+    allow: [api.github.com]
 ecosystems:
   - use: doup:ecosystem-plugin-cargo@0.1.0
   - use: acme:ecosystem-plugin-npm@^1
     registry: ghcr.io/acme
+    network: { deny: [evil.example.com], cache: false }
   - use: ./plugins/npm.wasm
     with:
       any: plugin specific config
+    network: false # no network at all
 ```
 
 Exactly one `platform` and at least one ecosystem must be given. Each plugin is a `DoupRepoPlugin`:
@@ -174,13 +198,38 @@ Exactly one `platform` and at least one ecosystem must be given. Each plugin is 
   `host/prefix` is an OCI registry (`ghcr.io/acme` → `ghcr.io/acme/<namespace>/<package>:<version>`), a bare `host` a
   wasm-pkg registry whose metadata is discovered. Without it, the `doup` namespace maps to `ghcr.io/brad-jones` & any
   other namespace to the user's wkg config.
-- `with` is an optional, untyped object handed to the plugin as JSON. The plugin validates it itself.
+- `with` is an optional, untyped object handed to the plugin as JSON. The plugin validates it itself. Its strings may
+  reference the bot config's secrets as `${secret:NAME}`, see [secrets & the network](#secrets--the-network).
+- `network` is where the plugin, & every container it runs, may reach (a `PluginNetwork`): `false` for nothing, or
+  `allow` & `deny` lists of [network rules](../proxy/README.md#rules) & whether it may use the response `cache` (default
+  `true`). By default it may reach every public destination.
 - The top-level `with` is shared by every plugin: in the resolved view it is merged into the `with` of the platform &
   every ecosystem. The merge is shallow, a plugin's own key replaces the shared one whole, even when both are objects.
   Plugins ignore keys they don't know, so a value needed by several plugins (eg: `github_token`) can be given once.
 - `DoupRepoPlugin::name()` is a short, version independent name: the module's file stem (`./a/npm.wasm` → `npm`) or the
   package without its version (`doup:cargo@^1` → `doup:cargo`). It identifies the plugin's update branches, so switching
   a plugin from a path to a package (or back) makes doup treat it as a different plugin.
+
+### Secrets & the network
+
+Every request a plugin makes, & every container it runs, goes through doup's proxy, see
+[doup-proxy](../proxy/README.md). `resolve::resolve_plugin` turns a plugin of the resolved view into a `ResolvedPlugin`,
+what's needed to run it behind the proxy:
+
+- Every `${secret:NAME}` in its `with` is replaced by a placeholder, `doup_` & 40 random hex chars, fresh for every repo
+  & shared by every reference to the same secret. The secrets referenced go to the proxy, which swaps their placeholders
+  for the real values only in the headers of requests to their `hosts`, refusing requests that carry them anywhere else.
+  The plugin never sees a secret. `NAME` must match `[a-z][a-z0-9_]*` & `$${secret:` gives a literal `${secret:`.
+- A secret the bot config doesn't have fails with `ConfigError::UnknownSecret`, & a plugin with `network: false` that
+  references any with `ConfigError::SecretsNeedNetwork`.
+- Its network defaults to every public destination with the cache on, & the bot config's `network.deny` is always added
+  to its `deny`.
+
+Secret references are never resolved by loading the config: both views keep them as written, so
+[fingerprints](../core/src/fingerprint.rs), which hash the literal view, never change when a secret is rotated. The
+value of an env var is escaped (`${secret:` becomes `$${secret:`) as it's inserted into a repo config, so an env var can
+never smuggle in a secret reference. Only the repo config takes them (`ConfigFile::SECRET_REFS`), anything looking like
+one in the bot config is just text.
 
 ## The lock file
 
@@ -272,6 +321,8 @@ with:
   scanned for references. Only values are resolved, never keys.
 - They are only resolved in the resolved view (`merged`, `from_env`). The literal view (`file`, `from_file`,
   `from_json`, `from_yaml`) keeps them as written, so saving a config never writes a secret into it.
+- Prefer [secrets](#secrets--the-network) for anything a plugin uses to authenticate: a value resolved from an env var
+  is handed to the plugin as is.
 - A repo's config in bot mode may only reference the vars its bot config's `repo_env` allows, see
   `ConfigFile::load_allowing`. A var that is not allowed is never read: a reference to it uses its default if it has
   one, otherwise it fails with `ConfigError::EnvVarNotAllowed`. The bot config, & a repo config in local mode, may

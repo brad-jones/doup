@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { Version } from "semver-cargo";
 import { z } from "zod";
 import { defaultRegistry, publishPlugin } from "./publish-plugin";
+import { publishProxy } from "./publish-proxy";
 import { parseMarker, stripReleaseMetadata } from "./release-prepare";
 
 export async function release(token: string, registry: string, version: string, prNumber: string) {
@@ -57,6 +58,11 @@ export async function release(token: string, registry: string, version: string, 
   for await (const pluginPath of new Glob(path.join(import.meta.dir, "../artifacts/plugins/*.wasm")).scan()) {
     await publishPlugin(token, registry, pluginPath, version);
   }
+
+  console.log("::endgroup::");
+  console.log("::group::Publishing the proxy image");
+
+  await publishProxy(token, registry, version, path.join(import.meta.dir, "../artifacts"));
 
   console.log("::endgroup::");
   console.log("::group::Preparing Github release artifacts");

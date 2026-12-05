@@ -4,11 +4,11 @@
 //! [`WasmPlugins`] loads the real thing: [`PlatformPlugin`]s & [`EcosystemPlugin`]s.
 
 use doup_config::lock::{DoupLockFile, LOCK_FILE_NAME};
-use doup_config::repo::DoupRepoPlugin;
+use doup_config::resolve::ResolvedPlugin;
 use doup_plugin_host::ecosystem_plugin::{Dependency, ReleaseNote, Versions};
 use doup_plugin_host::platform_plugin::{PullRequest, PullRequestContent, RemoteBranches};
 use doup_plugin_host::wkg::PackageClient;
-use doup_plugin_host::{EcosystemPlugin, ModuleResolver, PlatformPlugin, PluginError};
+use doup_plugin_host::{EcosystemPlugin, ModuleResolver, PlatformPlugin, PluginError, PluginNetwork, ProxySettings};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -118,17 +118,19 @@ pub trait PluginLoader: Send + Sync + 'static {
   type Platform: Platform;
   type Ecosystem: Ecosystem;
 
-  /// Loads `plugin`, finding its module as described by `context`.
+  /// Loads `plugin` (its `with` holding placeholders rather than secrets, see [`doup_config::resolve`]), finding its
+  /// module as described by `context`.
   fn load_platform(
     &self,
-    plugin: &DoupRepoPlugin,
+    plugin: &ResolvedPlugin,
     context: &LoadContext,
   ) -> impl Future<Output = Result<Self::Platform, PluginError>> + Send;
 
-  /// Loads `plugin`, finding its module as described by `context`.
+  /// Loads `plugin` (its `with` holding placeholders rather than secrets, see [`doup_config::resolve`]), finding its
+  /// module as described by `context`.
   fn load_ecosystem(
     &self,
-    plugin: &DoupRepoPlugin,
+    plugin: &ResolvedPlugin,
     context: &LoadContext,
   ) -> impl Future<Output = Result<Self::Ecosystem, PluginError>> + Send;
 }
@@ -136,15 +138,28 @@ pub trait PluginLoader: Send + Sync + 'static {
 /// Loads real WASM plugins, see [`PlatformPlugin::load`] & [`EcosystemPlugin::load`].
 ///
 /// Package plugins are downloaded with one shared [`PackageClient`], so a package many repos use is downloaded once.
+/// Every plugin reaches the network through doup's proxy, sharing one [`ProxySettings`], see
+/// [`doup_plugin_host::network`].
 #[derive(Debug, Clone, Default)]
 pub struct WasmPlugins {
   packages: PackageClient,
+  proxy: Arc<ProxySettings>,
 }
 
 impl WasmPlugins {
   /// Loads plugins, downloading packages with `packages`.
   pub fn new(packages: PackageClient) -> Self {
-    Self { packages }
+    Self { packages, proxy: Arc::default() }
+  }
+
+  /// Plugins reach the network through a proxy set up as `proxy`, rather than the default.
+  pub fn with_proxy(mut self, proxy: ProxySettings) -> Self {
+    self.proxy = Arc::new(proxy);
+    self
+  }
+
+  fn network(&self, plugin: &ResolvedPlugin) -> Result<PluginNetwork, PluginError> {
+    PluginNetwork::new(&plugin.plugin.name(), plugin, &self.proxy)
   }
 
   fn resolver(&self, context: &LoadContext) -> ModuleResolver {
@@ -157,16 +172,16 @@ impl PluginLoader for WasmPlugins {
   type Platform = PlatformPlugin;
   type Ecosystem = EcosystemPlugin;
 
-  async fn load_platform(&self, plugin: &DoupRepoPlugin, context: &LoadContext) -> Result<PlatformPlugin, PluginError> {
-    PlatformPlugin::load(plugin, &self.resolver(context)).await
+  async fn load_platform(&self, plugin: &ResolvedPlugin, context: &LoadContext) -> Result<PlatformPlugin, PluginError> {
+    PlatformPlugin::load(&plugin.plugin, &self.resolver(context), self.network(plugin)?).await
   }
 
   async fn load_ecosystem(
     &self,
-    plugin: &DoupRepoPlugin,
+    plugin: &ResolvedPlugin,
     context: &LoadContext,
   ) -> Result<EcosystemPlugin, PluginError> {
-    EcosystemPlugin::load(plugin, &self.resolver(context)).await
+    EcosystemPlugin::load(&plugin.plugin, &self.resolver(context), self.network(plugin)?).await
   }
 }
 

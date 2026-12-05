@@ -27,12 +27,44 @@
           "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$"
         },
         "with": {
-          "description": "An untyped property bag passed to the plugin, which is free to validate it as it wishes. Merged over the top-level `with`, its own keys win. String values may reference env vars, eg: `${env:GITHUB_TOKEN}`.",
+          "description": "An untyped property bag passed to the plugin, which is free to validate it as it wishes. Merged over the top-level `with`, its own keys win. String values may reference env vars, eg: `${env:SOME_VAR}`, & the bot config's secrets, eg: `${secret:github_token}`, which the plugin only ever sees as a placeholder.",
           "type": "object"
+        },
+        "network": {
+          "description": "Where the plugin, & every container it runs, may reach on the network. By default every public destination, through doup's proxy. `false` gives it no network at all.",
+          "oneOf": [
+            {
+              "description": "`true` or `false`. Also accepted as a string, as env vars are always strings.",
+              "oneOf": [{ "type": "boolean" }, { "enum": ["true", "false"] }]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "allow": {
+                  "description": "Only these destinations may be reached, empty allows every public destination.",
+                  "$ref": "#/$defs/networkRules"
+                },
+                "deny": {
+                  "description": "These destinations may never be reached, wins over `allow`. The bot config's `network.deny` is always added.",
+                  "$ref": "#/$defs/networkRules"
+                },
+                "cache": {
+                  "description": "Whether the plugin's requests may use the shared response cache, defaults to true.",
+                  "oneOf": [{ "type": "boolean" }, { "enum": ["true", "false"] }]
+                }
+              }
+            }
+          ]
         }
       },
       "if": { "properties": { "use": { "pattern": "\\.wasm$" } } },
       "then": { "not": { "required": ["registry"] } }
+    },
+    "networkRules": {
+      "description": "Hosts (`example.com`, or `*.example.com` for its subdomains), IP addresses & CIDR ranges, each host or IP address optionally limited to a port, eg: `example.com:8443` or `[::1]:8080`. Addresses that are not public (loopback, private, link-local, ...) are only matched by an IP/CIDR rule or by a host without a wildcard.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
     }
   },
   "properties": {
@@ -41,7 +73,7 @@
       "type": "string"
     },
     "with": {
-      "description": "An untyped property bag shared by every plugin: it is merged into the `with` of the platform & every ecosystem, whose own keys win (a shallow merge). Plugins ignore keys they don't know, so values needed by several plugins can be given once here. String values may reference env vars, eg: `github_token: ${env:GITHUB_TOKEN}`.",
+      "description": "An untyped property bag shared by every plugin: it is merged into the `with` of the platform & every ecosystem, whose own keys win (a shallow merge). Plugins ignore keys they don't know, so values needed by several plugins can be given once here. String values may reference env vars, eg: `github_token: ${env:GITHUB_TOKEN}`. May reference the bot config's secrets, eg: `${secret:github_token}`.",
       "type": "object"
     },
     "platform": {

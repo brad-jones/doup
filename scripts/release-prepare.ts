@@ -8,6 +8,7 @@ import { Version } from "semver-cargo";
 import { z } from "zod";
 import { bumpVersion } from "./bump-version";
 import { wkgReference } from "./publish-plugin";
+import { proxyImage } from "./publish-proxy";
 
 // The release PR body ends with a hidden marker that links the PR to the workflow run that built the
 // artifacts matching the PR content, preceded by a section listing those artifacts. Both are
@@ -76,6 +77,7 @@ export async function formatArtifacts(repo: string, runId: string, version: stri
   const platformPlugins: Row[] = [];
   const ecosystemPlugins: Row[] = [];
   const action: Row[] = [];
+  const proxy: Row[] = [];
   for (const artifact of artifacts.toSorted((a, b) => a.name.localeCompare(b.name))) {
     switch (artifact.name) {
       case "wit":
@@ -102,6 +104,16 @@ export async function formatArtifacts(repo: string, runId: string, version: stri
         }
         break;
       default:
+        // The static linux builds of the proxy, published together as one multi-arch image, see release.ts.
+        if (artifact.name.startsWith("proxy-")) {
+          const arch = artifact.name.slice("proxy-".length).split("-")[0];
+          proxy.push({
+            name: `${proxyImage(version)} (${arch})`,
+            location: "Github Container Registry",
+            artifact: link(artifact),
+          });
+          break;
+        }
         binaries.push({ name: `doup_${artifact.name}.gz`, location: "Github Release", artifact: link(artifact) });
     }
   }
@@ -120,7 +132,7 @@ export async function formatArtifacts(repo: string, runId: string, version: stri
     "",
     line(header),
     "| --- | --- | --- |",
-    ...[...binaries, ...action, ...wit, ...platformPlugins, ...ecosystemPlugins].map((_) =>
+    ...[...binaries, ...action, ...wit, ...proxy, ...platformPlugins, ...ecosystemPlugins].map((_) =>
       line({ ..._, name: `\`${_.name}\`` })
     ),
     "",

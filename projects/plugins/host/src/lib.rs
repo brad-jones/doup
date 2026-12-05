@@ -11,7 +11,8 @@
 //! - [`PlatformPlugin`]: teaches doup about a hosting platform.
 //!
 //! Both are cheap handles created from a [`doup_config::repo::DoupRepoPlugin`] (the plugin
-//! reference and its config from the repo's doup config) plus the path of its wasm module.
+//! reference and its config from the repo's doup config, holding placeholders rather than secrets, see
+//! [`doup_config::resolve`]), the path of its wasm module & its [`PluginNetwork`].
 //! [`EcosystemPlugin::load`] and [`PlatformPlugin::load`] find that module with a [`ModuleResolver`]
 //! & also warm the plugin up front so that load, instantiation and configuration failures surface early.
 //!
@@ -40,9 +41,11 @@
 //! - **Filesystem**: nothing by default. Calls that need files preopen just the directory they
 //!   need, such as a read-only `/workspace` when discovering dependencies.
 //!
-//! - **HTTP**: outbound `wasi:http` requests are denied unless a session is created with
-//!   `HttpPolicy::Allowed`. Ecosystem plugins only get it for the calls that need it, while every
-//!   platform plugin call (including pooled sessions) has it, as talking to the platform is its job.
+//! - **HTTP**: outbound `wasi:http` requests are denied unless a session is created with `HttpPolicy::Proxied`,
+//!   which sends them through doup's proxy (see [`network`] & [`doup_proxy`]): the plugin's allow & deny rules
+//!   decide where they may go, placeholders are swapped for the secrets they stand for & the response cache is used.
+//!   Ecosystem plugins only get it for the calls that need it, while every platform plugin call (including pooled
+//!   sessions) has it, as talking to the platform is its job. A plugin with `network: false` never gets it.
 //!
 //! - **Containers**: the `run` function of `doup:plugin/host-api` lets a guest run a short lived container
 //!   of any image, with its `/workspace`, a scratch `/container-init` dir & a shared `/container-cache` dir
@@ -51,7 +54,10 @@
 //!   plugin lean on an ecosystem's own tooling (eg: `cargo update`) rather than re-implementing it.
 //!   Runs are denied unless a session is created with `ContainerPolicy::Allowed`, currently only
 //!   `apply-updates` is. Containers are run with Docker (or anything compatible), configured by the
-//!   usual `DOCKER_HOST` etc. environment variables.
+//!   usual `DOCKER_HOST` etc. environment variables. A container never reaches the network directly: it gets a
+//!   sidecar proxy of its own, on an internal network only the two of them are on, enforcing the same rules &
+//!   secrets as the plugin's own requests (`ContainerNetwork::Proxied`, needs Docker Engine 28 or newer), or no
+//!   network at all.
 //!
 //! - **Host API**: the `doup:plugin/host-api` imports, which are provided to every plugin.
 //!
@@ -96,12 +102,14 @@
 
 mod error;
 mod host;
+pub mod network;
 mod resolver;
 mod session;
 pub mod wkg;
 mod world;
 
 pub use error::{BoxError, GuestError, GuestErrorKind, PluginError, WasmtimeError};
+pub use network::{PluginNetwork, ProxySettings};
 pub use resolver::{ModuleResolver, ResolvedModule};
 
 pub mod ecosystem_plugin;

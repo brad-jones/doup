@@ -113,6 +113,8 @@ tasks:
       - convco check {{.COMMIT_RANGE}}
       - dprint check
       - mbx clippy
+      # Nothing else in the workspace enables the proxy's server, so it's linted on its own.
+      - mbx clippy -p doup-proxy --all-features --all-targets
       - mbx doc --no-deps
       - task: lint:action
 
@@ -169,6 +171,27 @@ tasks:
     cmds:
       - mbx build -p doup-cli --release {{if .TARGET}}--target {{.TARGET}}{{end}}
 
+  build:proxy:
+    desc: Builds doup-proxy, the sidecar run beside every plugin container, for a given (linux musl) target.
+    summary: |
+      CI builds this for x86_64 & aarch64 musl & packages both into the multi-arch proxy image on release,
+      see the `release` stage of projects/proxy/Dockerfile. Use `task build:proxy:image` to build an image locally.
+    deps:
+      - init:rustup
+    cmds:
+      - mbx build -p doup-proxy --features server --bins --release {{if .TARGET}}--target {{.TARGET}}{{end}}
+
+  build:proxy:image:
+    desc: Builds the doup-proxy image locally, tagged as the image this version of doup runs.
+    summary: |
+      Builds the proxy from source inside docker, so needs no musl toolchain. doup only pulls the proxy's image when
+      it's missing, so with this image present locally a freshly built doup runs it rather than a published one.
+    vars:
+      VERSION:
+        sh: grep -m1 '^version' projects/proxy/Cargo.toml | cut -d '"' -f2
+    cmds:
+      - docker build -f projects/proxy/Dockerfile -t ghcr.io/brad-jones/doup/proxy:{{.VERSION}} .
+
   build:wit:
     desc: Builds the doup plugin WIT package into a wasm file.
     summary: |
@@ -211,16 +234,21 @@ tasks:
       - ./target/release/doup{{if eq OS "windows"}}.exe{{end}} lock
 
   run:update:
-    desc: Runs a freshly built doup against freshly built plugins against this repo in local mode.
+    desc: Runs a freshly built doup against freshly built plugins & proxy against this repo in local mode.
     deps:
       - build:cli
       - build:plugins
+      - build:proxy:image
     env:
       GITHUB_TOKEN:
         sh: gh auth token -u brad-jones
       DOUP_BOT_REPOS__0__ORIGIN: https://github.com/brad-jones/doup.git
       DOUP_BOT_REPOS__0__AUTH__USER: x-access-token
       DOUP_BOT_REPOS__0__AUTH__PASS: "${env:GITHUB_TOKEN}"
+      DOUP_BOT_SECRETS__GITHUB_TOKEN__VALUE: "${env:GITHUB_TOKEN}"
+      DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__0: api.github.com
+      DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__1: github.com
+      DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__2: "*.githubusercontent.com"
       DOUP_REPO_PLATFORM__USE: "{{.TASKFILE_DIR}}/target/wasm32-wasip3/release/doup_platform_plugin_github.wasm"
       DOUP_REPO_ECOSYSTEMS__0__USE: "{{.TASKFILE_DIR}}/target/wasm32-wasip3/release/doup_ecosystem_plugin_cargo.wasm"
     cmds:
