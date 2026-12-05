@@ -213,10 +213,14 @@ tasks:
   run:update:
     desc: Runs a freshly built doup against freshly built plugins against this repo in local mode.
     deps:
-      - build
+      - build:cli
+      - build:plugins
     env:
       GITHUB_TOKEN:
         sh: gh auth token -u brad-jones
+      DOUP_BOT_REPOS__0__ORIGIN: https://github.com/brad-jones/doup.git
+      DOUP_BOT_REPOS__0__AUTH__USER: x-access-token
+      DOUP_BOT_REPOS__0__AUTH__PASS: "${env:GITHUB_TOKEN}"
       DOUP_REPO_PLATFORM__USE: "{{.TASKFILE_DIR}}/target/wasm32-wasip3/release/doup_platform_plugin_github.wasm"
       DOUP_REPO_ECOSYSTEMS__0__USE: "{{.TASKFILE_DIR}}/target/wasm32-wasip3/release/doup_ecosystem_plugin_cargo.wasm"
     cmds:

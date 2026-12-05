@@ -69,9 +69,11 @@ let report = Updater::from_config(&config).local(Path::new(".")).await?.dry_run(
   checkout too.
 - Every other step runs in a fresh clone of `origin`'s default branch, exactly as for the bot's repos. So unpushed
   commits & stray files in the checkout never end up in an update, and the checkout itself is never changed.
-- The clone uses the auth & env scope (`DOUP_REPO_<index>_*`) of the bot config's repo with the same origin (ignoring a
-  trailing `/` or `.git`), when there is one. Otherwise it relies on the user's own git setup (credential helpers,
-  ssh-agent, ...) & only `DOUP_REPO_*` env overrides apply.
+- The clone uses the bot config's repo that is the same repo as `origin`, when there is one, matched by host & path
+  whatever the transport (`git@github.com:a/b.git` is the same repo as `https://github.com/a/b`): its origin, auth & env
+  scope (`DOUP_REPO_<index>_*`). So a checkout with an SSH origin can be updated over HTTPS with a token. Otherwise it
+  clones `origin` with the bot config's shared `auth` for it, if any, else relying on the user's own git setup
+  (credential helpers, ssh-agent, ...), & only `DOUP_REPO_*` env overrides apply.
 - Without a dry run, pull requests really are opened, updated & closed, so the platform plugin needs credentials with
   the permissions to do so, eg: `DOUP_REPO_PLATFORM__WITH__GITHUB_TOKEN`.
 

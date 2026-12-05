@@ -103,3 +103,14 @@ with:
 
 The token needs permission to manage pull requests (& the doup branches) of the repo. If the repo is also listed in a
 `doupbot.yaml`, that entry's `auth` (or the bot config's top-level `auth`) is used for git instead.
+
+Repos match whatever the transport, & the listed repo's origin is the one cloned, so a checkout with an SSH origin can
+be updated over HTTPS with the token, without any bot config file:
+
+```sh
+export GITHUB_TOKEN=$(gh auth token)
+DOUP_BOT_REPOS__0__ORIGIN=https://github.com/owner/repo.git \
+DOUP_BOT_REPOS__0__AUTH__USER=x-access-token \
+DOUP_BOT_REPOS__0__AUTH__PASS='${env:GITHUB_TOKEN}' \
+  doup update --local --dry-run
+```

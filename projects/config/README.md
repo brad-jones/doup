@@ -131,7 +131,8 @@ repos:
 - `auth` must match the origin: `user` + `pass` for HTTP(S), and exactly one of `key` or `key_path` otherwise.
 - The top-level `auth` is shared: in the resolved view, every repo without an `auth` of its own gets a copy of
   `auth.https` if its origin is `http(s)://`, otherwise of `auth.ssh` (when given). A repo's own `auth` always replaces
-  it whole, the two are never merged. `doup update --local` only uses it when the local repo's origin is one of `repos`.
+  it whole, the two are never merged. `doup update --local` also uses it for the local repo's origin when that is none
+  of `repos`.
 - `repo_env` lists the env vars that the doup config of each repo may [reference](#env-var-references), as anyone who
   can commit to a repo can write its config, while the bot's env may hold every repo's secrets. It defaults to none.
   `allow_any` allows every var, accepting that risk. Set it from the env with eg: `DOUP_BOT_REPO_ENV__0=GITHUB_TOKEN` or

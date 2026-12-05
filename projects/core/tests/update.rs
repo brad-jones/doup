@@ -523,6 +523,41 @@ macro_rules! update_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn local_mode_clones_the_configured_origin_of_the_same_repo_over_another_transport() {
+      let remote = Remote::new();
+      let local = remote.checkout();
+      remote.git(&["-C", "local", "remote", "set-url", "origin", "git@doup.invalid:a/b.git"]);
+      let (plugins, ..) = FakePlugins::single();
+      let auth = doup_config::bot::DoupBotRepoAuth::Https(doup_config::bot::HttpsAuth { user: "u".into(), pass: "p".into() });
+      let https = doup_config::bot::DoupBotRepo { origin: "https://doup.invalid/a/b".into(), auth: Some(auth) };
+
+      let report = updater(vec![https], &plugins).local(&local).await.unwrap().run().await;
+      assert_eq!(only_repo(&report).origin(), "https://doup.invalid/a/b");
+      assert!(matches!(only_repo(&report).error(), Some(RepoError::Clone(_))), "{report:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn local_mode_falls_back_to_the_shared_auth_for_its_origin() {
+      use doup_config::bot::{DoupBotAuth, HttpsAuth, SshAuth};
+      let remote = Remote::new();
+      let local = remote.checkout();
+      let (plugins, ..) = FakePlugins::single();
+      let https = HttpsAuth { user: "u".into(), pass: "p".into() };
+      let ssh = SshAuth { key: Some("k".into()), key_path: None };
+
+      // Only auth for another kind of origin, so none is used.
+      let shared = DoupBotAuth { https: Some(https), ssh: None };
+      let report = updater(Vec::new(), &plugins).shared_auth(Some(shared)).local(&local).await.unwrap().run().await;
+      assert_success(&report);
+
+      // Ssh auth can't be used with a file:// origin, so the clone only fails when the auth is picked up.
+      let shared = DoupBotAuth { https: None, ssh: Some(ssh) };
+      let report = updater(Vec::new(), &plugins).shared_auth(Some(shared)).local(&local).await.unwrap().run().await;
+      let err = only_repo(&report).error();
+      assert!(matches!(err, Some(RepoError::Clone(err)) if matches!(**err, doup_git::GitError::AuthMismatch { .. })));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn repo_configs_may_only_reference_the_env_vars_the_bot_allows() {
       use doup_config::ConfigError;
       let remote = Remote::new();

@@ -4,9 +4,9 @@ use crate::error::RepoError;
 use crate::plugins::{PluginLoader, WasmPlugins};
 use crate::repo::RepoJob;
 use crate::report::{RepoReport, UpdateReport};
-use doup_config::bot::{Concurrency, DoupBotConfigFile, DoupBotRepo, GitBackendKind, RepoEnv};
+use doup_config::bot::{Concurrency, DoupBotAuth, DoupBotConfigFile, DoupBotRepo, GitBackendKind, RepoEnv};
 use doup_config::repo::DoupRepoConfigFile;
-use doup_git::{Git, GitCli, GitError, Grit, redact_url};
+use doup_git::{Git, GitCli, GitError, Grit, redact_url, same_repo};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,6 +38,8 @@ pub struct Updater<L = WasmPlugins> {
   concurrency: Concurrency,
   /// Which env vars each repo's doup config may reference, see [`Self::repo_env`].
   repo_env: Arc<RepoEnv>,
+  /// The bot config's shared auth, only used by [`Self::local`] as every repo given already has it applied.
+  shared_auth: Option<DoupBotAuth>,
   dry_run: bool,
   plugins: L,
 }
@@ -72,18 +74,22 @@ impl Updater<WasmPlugins> {
       targets,
       concurrency: Concurrency::default(),
       repo_env: Arc::default(),
+      shared_auth: None,
       dry_run: false,
       plugins: WasmPlugins::default(),
     }
   }
 
-  /// Updates the repos in `config`, with its git backend, concurrency & repo env.
+  /// Updates the repos in `config`, with its git backend, concurrency, repo env & shared auth.
   pub fn from_config(config: &DoupBotConfigFile) -> Self {
     let git = match config.git_backend {
       GitBackendKind::GitCli => Git::new(GitCli),
       GitBackendKind::Grit => Git::new(Grit),
     };
-    Self::new(git, config.repos.clone()).concurrency(config.concurrency).repo_env(config.repo_env.clone())
+    Self::new(git, config.repos.clone())
+      .concurrency(config.concurrency)
+      .repo_env(config.repo_env.clone())
+      .shared_auth(config.auth.clone())
   }
 }
 
@@ -107,10 +113,17 @@ impl<L: PluginLoader> Updater<L> {
     self
   }
 
+  /// The auth [`Self::local`] clones with when none of the repos given has the local repo's origin, picked for that
+  /// origin's kind as with [`DoupBotAuth::for_origin`].
+  pub fn shared_auth(mut self, auth: Option<DoupBotAuth>) -> Self {
+    self.shared_auth = auth;
+    self
+  }
+
   /// Loads plugins with `plugins` rather than as WASM modules.
   pub fn plugins<M: PluginLoader>(self, plugins: M) -> Updater<M> {
-    let Self { git, targets, concurrency, repo_env, dry_run, .. } = self;
-    Updater { git, targets, concurrency, repo_env, dry_run, plugins }
+    let Self { git, targets, concurrency, repo_env, shared_auth, dry_run, .. } = self;
+    Updater { git, targets, concurrency, repo_env, shared_auth, dry_run, plugins }
   }
 
   /// Updates only the repo checked out at, or above, `dir` instead: "local mode".
@@ -120,9 +133,12 @@ impl<L: PluginLoader> Updater<L> {
   /// default branch of its `origin` remote, exactly as for any other repo. So the checkout is never changed, & what's
   /// in it besides doup's own files never matters.
   ///
-  /// When one of the repos given so far has the same origin, its auth & env scope (eg: `DOUP_REPO_0_*`) are used.
-  /// Otherwise the clone relies on the user's own git setup (eg: a credential helper or ssh-agent) & only the
-  /// `DOUP_REPO_*` env vars apply.
+  /// When one of the repos given so far is the same repo, whatever the transport (see [`same_repo`]), it is cloned
+  /// from that repo's origin, with its auth & env scope (eg: `DOUP_REPO_0_*`). So a checkout of
+  /// `git@github.com:a/b.git` can be updated over HTTPS with a token by giving `https://github.com/a/b.git`.
+  /// Otherwise it is cloned from its own origin, with the [`Self::shared_auth`] for it when there is one, else
+  /// relying on the user's own git setup (eg: a credential helper or ssh-agent), & only the `DOUP_REPO_*` env vars
+  /// apply.
   ///
   /// The repo's config is the user's own checkout, so it may reference any env var, whatever [`Self::repo_env`] says.
   ///
@@ -132,13 +148,20 @@ impl<L: PluginLoader> Updater<L> {
   pub async fn local(mut self, dir: &Path) -> Result<Self, GitError> {
     let local = self.git.discover_local(dir).await?;
     info!(root = %local.root().display(), origin = %redact_url(local.origin()), "found local repo");
-    let configured = self.targets.into_iter().find(|target| same_origin(&target.repo.origin, local.origin()));
-    let (auth, env_scope) = configured.map(|target| (target.repo.auth, target.env_scope)).unwrap_or_default();
-    self.targets = vec![Target {
-      repo: DoupBotRepo { origin: local.origin().to_owned(), auth },
-      env_scope,
-      config_dir: Some(local.root().to_path_buf()),
-    }];
+    let configured = self.targets.into_iter().find(|target| same_repo(&target.repo.origin, local.origin()));
+    let (repo, env_scope) = match configured {
+      Some(Target { repo, env_scope, .. }) => {
+        if repo.origin != local.origin() {
+          info!(origin = %redact_url(&repo.origin), "cloning the configured origin of the local repo");
+        }
+        (repo, env_scope)
+      }
+      None => {
+        let auth = self.shared_auth.as_ref().and_then(|auth| auth.for_origin(local.origin()));
+        (DoupBotRepo { origin: local.origin().to_owned(), auth }, None)
+      }
+    };
+    self.targets = vec![Target { repo, env_scope, config_dir: Some(local.root().to_path_buf()) }];
     self.repo_env = Arc::new(RepoEnv::AllowAny);
     Ok(self)
   }
@@ -148,7 +171,7 @@ impl<L: PluginLoader> Updater<L> {
   /// Never fails as a whole: every error is confined to the repo, dependency or action it hit & recorded
   /// in the report, so one bad repo never stops the others. Must be called within a tokio runtime.
   pub async fn run(self) -> UpdateReport {
-    let Self { git, targets, concurrency, repo_env, dry_run, plugins } = self;
+    let Self { git, targets, concurrency, repo_env, dry_run, plugins, .. } = self;
     info!(repos = targets.len(), dry_run, "updating repos");
 
     let plugins = Arc::new(plugins);
@@ -204,27 +227,5 @@ impl<L: PluginLoader> Updater<L> {
     let report = UpdateReport { repos: reports.into_iter().map(|(_, report)| report).collect() };
     info!(failed = report.failed_repos().count(), "updated repos");
     report
-  }
-}
-
-/// Whether two origin URLs name the same repo, ignoring a trailing `/` or `.git`.
-fn same_origin(a: &str, b: &str) -> bool {
-  let normalise = |url: &str| {
-    let url = url.trim_end_matches('/');
-    url.strip_suffix(".git").unwrap_or(url).to_owned()
-  };
-  normalise(a) == normalise(b)
-}
-
-#[cfg(test)]
-mod tests {
-  use super::same_origin;
-
-  #[test]
-  fn origins_match_with_or_without_a_git_suffix() {
-    assert!(same_origin("https://github.com/a/b.git", "https://github.com/a/b"));
-    assert!(same_origin("git@github.com:a/b.git", "git@github.com:a/b/"));
-    assert!(!same_origin("https://github.com/a/b.git", "git@github.com:a/b.git"));
-    assert!(!same_origin("https://github.com/a/b.git", "https://github.com/a/bc.git"));
   }
 }

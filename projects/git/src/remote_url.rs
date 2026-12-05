@@ -52,6 +52,42 @@ fn is_scp_like(url: &str) -> bool {
   !is_drive_letter && !url[..colon].contains('/')
 }
 
+/// Whether two remote URLs name the same repo, whatever the transport.
+///
+/// HTTP(S) & SSH URLs (scp-like included) are compared by host (ignoring case) & path, so the user, port & scheme
+/// never matter: `git@github.com:a/b.git`, `ssh://git@github.com/a/b` & `https://github.com/a/b.git` are the same repo.
+/// Any other URL (eg: a local path) is compared as is. Either way a trailing `/` or `.git` is ignored.
+pub fn same_repo(a: &str, b: &str) -> bool {
+  match (host_and_path(a), host_and_path(b)) {
+    (Some(a), Some(b)) => a == b,
+    (None, None) => trim_repo_path(a) == trim_repo_path(b),
+    _ => false,
+  }
+}
+
+/// The lowercased host & trimmed path of an HTTP(S) or SSH remote URL.
+fn host_and_path(url: &str) -> Option<(String, String)> {
+  let (host, path) = match RemoteUrl::parse(url).ok()? {
+    RemoteUrl::Http(parsed) => (parsed.host_str()?.to_owned(), parsed.path().to_owned()),
+    RemoteUrl::Ssh if url.contains("://") => {
+      let parsed = Url::parse(url).ok()?;
+      (parsed.host_str()?.to_owned(), parsed.path().to_owned())
+    }
+    RemoteUrl::Ssh => {
+      let (user_host, path) = url.split_once(':')?;
+      let host = user_host.rsplit_once('@').map_or(user_host, |(_, host)| host);
+      (host.to_owned(), path.to_owned())
+    }
+    RemoteUrl::Other => return None,
+  };
+  Some((host.to_ascii_lowercase(), trim_repo_path(path.trim_start_matches('/')).to_owned()))
+}
+
+fn trim_repo_path(path: &str) -> &str {
+  let path = path.trim_end_matches('/');
+  path.strip_suffix(".git").unwrap_or(path)
+}
+
 /// Strips any password from `url` so it is safe to display.
 pub fn redact(url: &str) -> String {
   match Url::parse(url) {
@@ -114,6 +150,39 @@ mod tests {
     assert_eq!(key("https://user@example.com:8443/a/b").as_deref(), Some("http.https://example.com:8443/.extraheader"));
     assert_eq!(key("https://example.com:443/a").as_deref(), Some("http.https://example.com/.extraheader"));
     assert_eq!(key("git@github.com:a/b.git"), None);
+  }
+
+  #[test]
+  fn same_repo_ignores_the_transport() {
+    let forms = [
+      "https://github.com/a/b.git",
+      "https://x-access-token:secret@GitHub.com:443/a/b/",
+      "http://github.com/a/b",
+      "git@github.com:a/b.git",
+      "github.com:a/b",
+      "ssh://git@github.com:22/a/b.git",
+      "git+ssh://git@github.com/a/b",
+    ];
+    for a in forms {
+      for b in forms {
+        assert!(same_repo(a, b), "{a} vs {b}");
+      }
+    }
+  }
+
+  #[test]
+  fn same_repo_tells_different_repos_apart() {
+    for (a, b) in [
+      ("https://github.com/a/b.git", "https://github.com/a/bc.git"),
+      ("git@github.com:a/b.git", "https://gitlab.com/a/b.git"),
+      ("git@github.com:a/b.git", "git@github.com:a/B.git"),
+      ("git@github.com:a/b.git", "/srv/a/b.git"),
+      ("file:///srv/a/b.git", "/srv/a/b.git"),
+    ] {
+      assert!(!same_repo(a, b), "{a} vs {b}");
+    }
+    assert!(same_repo("/srv/a/b.git", "/srv/a/b/"));
+    assert!(same_repo("file:///srv/a/b.git", "file:///srv/a/b"));
   }
 
   #[test]
