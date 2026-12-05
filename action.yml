@@ -1,0 +1,30 @@
+name: Doup
+description: Runs doup, the dependency updater bot, against the current repository.
+author: Brad Jones
+branding:
+  icon: refresh-cw
+  color: blue
+
+inputs:
+  token:
+    description: >-
+      A GitHub token that doup uses to clone the repository, push branches & manage pull requests. Use a GitHub App
+      token (or PAT) if you want workflows to run on the pull requests that doup opens.
+    default: ${{ github.token }}
+  gitBackend:
+    description: >-
+      The git implementation used to clone the repository, `git_cli` or `grit`. Leave empty for doup's own default.
+    default: ""
+  args:
+    description: >-
+      The arguments passed to doup, eg: `update --dry-run` or `lock`. Any doup command can be run.
+    default: update
+  version:
+    description: >-
+      The version of doup to download. Defaults to the version matching the ref of this action, eg:
+      `brad-jones/doup@v1.2.3` runs doup 1.2.3.
+    default: ""
+
+runs:
+  using: node24
+  main: projects/action/dist/index.js

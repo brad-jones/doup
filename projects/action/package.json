@@ -1,6 +1,6 @@
 {
   "name": "doup-action",
-  "version": "0.1.7",
+  "version": "0.2.0",
   "private": true,
   "description": "GitHub Action that downloads the matching version of doup & runs it.",
   "type": "module",
