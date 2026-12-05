@@ -158,6 +158,15 @@ deployments:
   content_hash: sha256:eb73cc4e1d13fa37d9369871d63477aa9c142a70742c39e08e70cd7cff302057
 - kind: project-relative
   target: claude
+  value: .claude/rules/mbx.md
+  runtime: null
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:acc32f4aa5195b52366dd3a57ec755972f6a7de3dd130cd390d4d74017ae8785
+- kind: project-relative
+  target: claude
   value: .claude/rules/pixi.md
   runtime: null
   scope: project
@@ -182,7 +191,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:10a2487f68cae1b61e227012f9c1e02158ceb6b99baba29161156e59ad08dc7e
+  content_hash: sha256:7a807ab311bc3179e318ee76b8dd5e448809a30d8ddc15d130655ccbed91bfb0
 - kind: project-relative
   target: claude
   value: .claude/skills/forget
@@ -734,6 +743,15 @@ deployments:
   content_hash: sha256:6aa4074dac0f5050e00d185fa230f85ec4f7ddc39ac4de80e3f90b0412685336
 - kind: project-relative
   target: copilot
+  value: .github/instructions/mbx.instructions.md
+  runtime: null
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:57ea2e0c0ef9f83814b31c9cc4248e38bdced4672e64568987fdafc87fbdb91f
+- kind: project-relative
+  target: copilot
   value: .github/instructions/pixi.instructions.md
   runtime: null
   scope: project
@@ -758,7 +776,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:539861fd3f43024a2fb880ad7612d2b0e2a36a2e09c45da23b75b70c6d3c2a60
+  content_hash: sha256:65fc9bf3ead2cb5bdc8d70ec51c78b827eaff0f8d1fc9f8623c0132260127f6b
 - kind: uri
   target: lsp
   value: rust-analyzer
@@ -866,6 +884,7 @@ local_deployed_files:
 - .agents/skills/remember/SKILL.md
 - .claude/rules/apm.md
 - .claude/rules/git.md
+- .claude/rules/mbx.md
 - .claude/rules/pixi.md
 - .claude/rules/task.md
 - .claude/skills/forget
@@ -875,6 +894,7 @@ local_deployed_files:
 - .github/hooks/doup-memory.json
 - .github/instructions/apm.instructions.md
 - .github/instructions/git.instructions.md
+- .github/instructions/mbx.instructions.md
 - .github/instructions/pixi.instructions.md
 - .github/instructions/task.instructions.md
 local_deployed_file_hashes:
@@ -882,12 +902,14 @@ local_deployed_file_hashes:
   .agents/skills/remember/SKILL.md: sha256:238a5dcf04d1ff0d42eec31f2908fff012d8a19d7fbf98bff67dcb7cf5bddd90
   .claude/rules/apm.md: sha256:c7c0fb73710405cd4cdd9c4cb9f7c1e03139340c811e6fa4bbc958f89e0a9e34
   .claude/rules/git.md: sha256:eb73cc4e1d13fa37d9369871d63477aa9c142a70742c39e08e70cd7cff302057
+  .claude/rules/mbx.md: sha256:acc32f4aa5195b52366dd3a57ec755972f6a7de3dd130cd390d4d74017ae8785
   .claude/rules/pixi.md: sha256:59be54fdc327720993714c5dbd8f1a3d21c26ac59834f135237cd87ff95f0819
-  .claude/rules/task.md: sha256:10a2487f68cae1b61e227012f9c1e02158ceb6b99baba29161156e59ad08dc7e
+  .claude/rules/task.md: sha256:7a807ab311bc3179e318ee76b8dd5e448809a30d8ddc15d130655ccbed91bfb0
   .claude/skills/forget/SKILL.md: sha256:0bc5c91fb4bde11c296c280ee034baeb010fa3c30239cc90c7d89fa886b86eb9
   .claude/skills/remember/SKILL.md: sha256:238a5dcf04d1ff0d42eec31f2908fff012d8a19d7fbf98bff67dcb7cf5bddd90
   .github/hooks/doup-memory.json: sha256:5b33677d36c78c5a90182dd873a63790befd81f28b8ac783312b87b1378c1bd1
   .github/instructions/apm.instructions.md: sha256:248cba2eb533768e960dbc31c78f660581f4b5457075aaaa3bcb6786b258fc65
   .github/instructions/git.instructions.md: sha256:6aa4074dac0f5050e00d185fa230f85ec4f7ddc39ac4de80e3f90b0412685336
+  .github/instructions/mbx.instructions.md: sha256:57ea2e0c0ef9f83814b31c9cc4248e38bdced4672e64568987fdafc87fbdb91f
   .github/instructions/pixi.instructions.md: sha256:b2cb7edf9fd7ea252ee0aeea460351fb86fe322105e8961df631d7f080ed1c00
-  .github/instructions/task.instructions.md: sha256:539861fd3f43024a2fb880ad7612d2b0e2a36a2e09c45da23b75b70c6d3c2a60
+  .github/instructions/task.instructions.md: sha256:65fc9bf3ead2cb5bdc8d70ec51c78b827eaff0f8d1fc9f8623c0132260127f6b
