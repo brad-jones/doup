@@ -21,6 +21,11 @@ pub use update::update;
 mod self_update;
 pub use self_update::self_update;
 
+/// Whether the user cancelled a cliclack prompt, eg: with Esc or Ctrl+C.
+fn is_cancelled(err: &anyhow::Error) -> bool {
+  err.downcast_ref::<std::io::Error>().is_some_and(|err| err.kind() == std::io::ErrorKind::Interrupted)
+}
+
 #[derive(Subcommand)]
 pub enum Commands {
   Init(init::InitArgs),

@@ -102,6 +102,17 @@ fn test_cli_init_needs_a_terminal() -> Result<()> {
 }
 
 #[test]
+fn test_cli_self_update_needs_a_terminal_or_yes() -> Result<()> {
+  Command::cargo_bin("doup")?
+    .arg("self-update")
+    .stdin(std::process::Stdio::null())
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("needs a terminal, --yes skips asking"));
+  Ok(())
+}
+
+#[test]
 fn test_cli_cache_shows_and_clears_each_cache() -> Result<()> {
   use assert_fs::prelude::*;
 

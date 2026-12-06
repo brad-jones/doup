@@ -1,4 +1,4 @@
-use super::update;
+use super::{is_cancelled, update};
 use anyhow::{Result, bail};
 use clap::Args;
 use cliclack as ui;
@@ -36,11 +36,6 @@ pub async fn init(_args: InitArgs) -> Result<()> {
     }
     result => result,
   }
-}
-
-/// Whether the user cancelled a prompt, eg: with Esc or Ctrl+C.
-fn is_cancelled(err: &anyhow::Error) -> bool {
-  err.downcast_ref::<io::Error>().is_some_and(|err| err.kind() == io::ErrorKind::Interrupted)
 }
 
 async fn run() -> Result<()> {

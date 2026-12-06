@@ -38,6 +38,7 @@ mod report;
 #[cfg(test)]
 mod test_support;
 mod updater;
+pub mod upgrade;
 
 pub use error::{ActionError, DependencyError, RepoError};
 pub use reconcile::Action;

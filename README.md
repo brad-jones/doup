@@ -41,7 +41,25 @@ Last, it offers a dry run (see [Trying out a config locally](#trying-out-a-confi
 `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`.
 
 `doup init` is interactive only, so it fails without a terminal. To set up a repo by script, write the files yourself,
-as described below. `doup add` and `doup remove` change the ecosystem plugins afterwards.
+as described below. `doup add` and `doup remove` change the ecosystem plugins afterwards, and `doup self-update`
+upgrades them (see [Updating doup](#updating-doup)).
+
+## Updating doup
+
+`doup self-update` updates doup to its latest release on GitHub. Then, if it finds a `doup.yaml` in the current dir (or
+its parents), the new doup upgrades every plugin the config uses and re-locks them into `doup.lock`. The new doup does
+the upgrade, so it uses the plugin upgrading logic and the plugin versions of the release it belongs to. It shows what
+would change and asks before changing anything. `--yes` skips the questions, so it can run without a terminal.
+
+Plugins are upgraded within their version requirements. A single version, eg: `doup:ecosystem-plugin-cargo@0.1.7`, is
+raised to the version used (`@0.1.9`), like `cargo upgrade` does. Other requirements, eg: `=0.1.7` or `>=0.1, <0.3`, are
+kept, only `doup.lock` changes. `--latest` upgrades every plugin to its latest stable version instead, rewriting any
+requirement that doesn't allow it. Official plugins share their version with doup, so doup warns when it couldn't load a
+plugin it's upgrading to.
+
+doup is replaced where it is, so it warns when it looks like a package manager installed it (eg: `cargo install`, pixi
+or Homebrew), which won't know about the update. A `GITHUB_TOKEN` or `GH_TOKEN` env var, when set, avoids GitHub's rate
+limit for anonymous requests.
 
 ## Using the GitHub Action
 
@@ -127,8 +145,8 @@ Logs are written to stderr. Each level has a purpose:
 
 `-v` shows DEBUG (incl. every request a plugin makes, through its proxy) & `-vv` TRACE logs of doup's own crates, `-q`
 only warnings & `-qq` only errors. Third party crates (TLS, wasmtime, docker, ...) stay at warnings unless `-vvv`
-(debug) or `-vvvv` (trace) is given, which is extremely noisy. `doup init` acts as if `-q` were given, unless any of
-these flags are, so its logs don't get in the way of its questions.
+(debug) or `-vvvv` (trace) is given, which is extremely noisy. `doup init` and `doup self-update` act as if `-q` were
+given, unless any of these flags are, so their logs don't get in the way of their questions.
 
 `DOUP_LOG` overrides the flags. A bare level, eg: `DOUP_LOG=debug`, is the same as `-v`. For anything more precise use
 [`EnvFilter` directives](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html), eg:

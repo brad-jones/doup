@@ -18,7 +18,7 @@ struct Cli {
 #[tokio::main]
 async fn main() {
   let mut cli = Cli::parse();
-  if matches!(cli.command, Commands::Init(_)) {
+  if matches!(cli.command, Commands::Init(_) | Commands::SelfUpdate(_)) {
     cli.log.prefer_quiet();
   }
   logging::init(&cli.log);
