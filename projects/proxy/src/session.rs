@@ -244,8 +244,9 @@ impl Session {
       })
       .collect::<Result<_, _>>()?;
     // The bot config gives a secret's hosts, so they may be reached even on a private network, eg: GitHub Enterprise.
-    let policy =
-      Policy::new(&spec.allow, &spec.deny)?.trusting(secrets.iter().flat_map(|secret| secret.hosts.iter().cloned()));
+    let policy = Policy::new(&spec.allow, &spec.deny)?
+      .with_bot_allow(&spec.bot_allow)?
+      .trusting(secrets.iter().flat_map(|secret| secret.hosts.iter().cloned()));
     Ok(Self {
       id: spec.id,
       policy,

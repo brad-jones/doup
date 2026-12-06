@@ -763,6 +763,7 @@ mod tests {
         id: "test".into(),
         allow: vec!["allowed.example".into()],
         deny: vec![],
+        bot_allow: vec![],
         cache: true,
         secrets: vec![],
       },

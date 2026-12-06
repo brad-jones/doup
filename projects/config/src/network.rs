@@ -26,6 +26,11 @@ pub struct BotSecret {
 /// Network access shared by every plugin of every repo.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotNetwork {
+  /// The only destinations any plugin may reach, when not empty. On top of a plugin's own `allow`, which can't widen
+  /// it: a destination must match both. Empty puts no limit on plugins beyond their own.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub allow: Vec<String>,
+
   /// Destinations no plugin may ever reach, added to the `deny` of every plugin.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub deny: Vec<String>,
@@ -122,7 +127,7 @@ impl Default for PluginNetwork {
 /// Where a plugin may go, see [`doup_proxy::rules`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NetworkRules {
-  /// Empty allows every public destination.
+  /// Empty allows every public destination, as far as the bot config's `network.allow` lets.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub allow: Vec<String>,
 

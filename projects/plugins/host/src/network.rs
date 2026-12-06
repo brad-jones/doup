@@ -115,6 +115,7 @@ impl PluginNetwork {
       ),
       allow: network.allow.clone(),
       deny: network.deny.clone(),
+      bot_allow: network.bot_allow.clone(),
       cache: network.cache,
       secrets: plugin.secrets.clone(),
     };

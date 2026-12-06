@@ -10,17 +10,18 @@ use doup_proxy::spec::SessionSecret;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
-/// What [`resolve_plugin`] needs from the bot config: its `secrets` & `network.deny`.
+/// What [`resolve_plugin`] needs from the bot config: its `secrets` & `network`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolveContext {
   pub secrets: BTreeMap<String, BotSecret>,
+  pub allow: Vec<String>,
   pub deny: Vec<String>,
 }
 
 impl ResolveContext {
   /// From the (resolved view of the) bot config.
   pub fn from_bot(bot: &DoupBotConfigFile) -> Self {
-    Self { secrets: bot.secrets.clone(), deny: bot.network.deny.clone() }
+    Self { secrets: bot.secrets.clone(), allow: bot.network.allow.clone(), deny: bot.network.deny.clone() }
   }
 }
 
@@ -29,6 +30,8 @@ impl ResolveContext {
 pub struct ResolvedNetwork {
   /// Empty allows every public destination.
   pub allow: Vec<String>,
+  /// The bot config's `network.allow`, when not empty a destination must match it as well as `allow`.
+  pub bot_allow: Vec<String>,
   /// Always wins over `allow`, includes the bot config's `network.deny`.
   pub deny: Vec<String>,
   /// Whether the plugin's requests may use the response cache.
@@ -58,8 +61,8 @@ pub fn new_placeholder() -> String {
 ///
 /// - Each `${secret:NAME}` in its `with` is replaced by a placeholder, fresh for every call & shared by every reference
 ///   to the same secret. `$${secret:` gives a literal `${secret:`.
-/// - Its network defaults to every public destination with the cache on, & the bot config's `network.deny` is always
-///   added to it.
+/// - Its network defaults to every public destination with the cache on. The bot config's `network.deny` is always
+///   added to its `deny`, & its `network.allow` is kept apart as a ceiling the plugin's `allow` can't widen.
 ///
 /// # Errors
 ///
@@ -93,7 +96,12 @@ pub fn resolve_plugin(plugin: &DoupRepoPlugin, context: &ResolveContext) -> Resu
     PluginNetwork::On(rules) => {
       let mut deny = rules.deny;
       deny.extend(context.deny.iter().filter(|rule| !deny.contains(rule)).cloned().collect::<Vec<_>>());
-      Some(ResolvedNetwork { allow: rules.allow, deny, cache: rules.cache.unwrap_or(true) })
+      Some(ResolvedNetwork {
+        allow: rules.allow,
+        bot_allow: context.allow.clone(),
+        deny,
+        cache: rules.cache.unwrap_or(true),
+      })
     }
   };
 
@@ -130,7 +138,11 @@ mod tests {
 
   fn context() -> ResolveContext {
     let secret = BotSecret { source: SecretSource::Value("ghp_real".into()), hosts: vec!["api.github.com".into()] };
-    ResolveContext { secrets: BTreeMap::from([("github_token".into(), secret)]), deny: vec!["169.254.169.254".into()] }
+    ResolveContext {
+      secrets: BTreeMap::from([("github_token".into(), secret)]),
+      allow: vec!["*.example.com".into()],
+      deny: vec!["169.254.169.254".into()],
+    }
   }
 
   #[test]
@@ -152,19 +164,21 @@ mod tests {
   }
 
   #[test]
-  fn networks_default_to_open_and_always_get_the_bots_deny() {
+  fn networks_default_to_open_and_always_get_the_bots_rules() {
     let resolved = resolve_plugin(&plugin(json!({}), None), &context()).unwrap();
     let network = resolved.network.unwrap();
     assert_eq!(
-      (network.allow.len(), network.deny.as_slice(), network.cache),
-      (0, ["169.254.169.254".to_string()].as_slice(), true)
+      (network.allow.len(), network.bot_allow.as_slice(), network.deny.as_slice(), network.cache),
+      (0, ["*.example.com".to_string()].as_slice(), ["169.254.169.254".to_string()].as_slice(), true)
     );
     assert!(resolved.secrets.is_empty());
 
     let rules = NetworkRules { allow: vec!["a.com".into()], deny: vec!["b.com".into()], cache: Some(false) };
     let network =
       resolve_plugin(&plugin(json!({}), Some(PluginNetwork::On(rules))), &context()).unwrap().network.unwrap();
+    // The bot's allow is a ceiling of its own, never merged into the plugin's.
     assert_eq!(network.allow, ["a.com"]);
+    assert_eq!(network.bot_allow, ["*.example.com"]);
     assert_eq!(network.deny, ["b.com", "169.254.169.254"]);
     assert!(!network.cache);
 

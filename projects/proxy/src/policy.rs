@@ -16,7 +16,9 @@ pub fn system_resolver() -> Resolver {
   })
 }
 
-/// `deny` always wins. An empty `allow` allows every destination, a non-empty one only those it matches.
+/// `deny` always wins. An empty `allow` allows every destination, a non-empty one only those it matches. The bot
+/// config's `bot_allow` works the same way, but on top of `allow`: a destination must be allowed by both, so a repo's
+/// config can never widen it.
 ///
 /// Addresses that are not on the internet (loopback, private, link-local, ...) are denied even when allowed, unless
 /// they are explicitly allowed by an IP/CIDR rule or by a non-wildcard host rule. This keeps a plugin from reaching
@@ -25,6 +27,7 @@ pub fn system_resolver() -> Resolver {
 pub struct Policy {
   allow: Vec<Rule>,
   deny: Vec<Rule>,
+  bot_allow: Vec<Rule>,
   /// Host rules from the bot config (eg: a secret's hosts) whose non-public addresses count as explicitly allowed, eg:
   /// a GitHub Enterprise server on a private network. They never add to `allow`.
   trusted: Vec<Rule>,
@@ -35,7 +38,18 @@ impl Policy {
   ///
   /// The [`RuleError`] of the first invalid rule.
   pub fn new<S: AsRef<str>>(allow: &[S], deny: &[S]) -> Result<Self, RuleError> {
-    Ok(Self { allow: parse_rules(allow)?, deny: parse_rules(deny)?, trusted: Vec::new() })
+    Ok(Self { allow: parse_rules(allow)?, deny: parse_rules(deny)?, bot_allow: Vec::new(), trusted: Vec::new() })
+  }
+
+  /// Also requires destinations to match these rules when there are any, whatever `allow` says. Like `allow`, a
+  /// non-wildcard IP/CIDR/host rule explicitly allows non-public addresses, as only the bot config sets them.
+  ///
+  /// # Errors
+  ///
+  /// The [`RuleError`] of the first invalid rule.
+  pub fn with_bot_allow<S: AsRef<str>>(mut self, bot_allow: &[S]) -> Result<Self, RuleError> {
+    self.bot_allow = parse_rules(bot_allow)?;
+    Ok(self)
   }
 
   /// Also counts the non-public addresses of what these non-wildcard rules match as explicitly allowed. For rules only
@@ -54,7 +68,13 @@ impl Policy {
     if !self.allow.is_empty() && allowed.peek().is_none() {
       return Some(format!("{} is not in the allow list", describe(dest)));
     }
-    let explicit = allowed.any(|rule| !rule.is_wildcard()) || self.trusted.iter().any(|rule| rule.matches(dest));
+    let mut bot_allowed = self.bot_allow.iter().filter(|rule| rule.matches(dest)).peekable();
+    if !self.bot_allow.is_empty() && bot_allowed.peek().is_none() {
+      return Some(format!("{} is not in the bot's allow list", describe(dest)));
+    }
+    let explicit = allowed.any(|rule| !rule.is_wildcard())
+      || bot_allowed.any(|rule| !rule.is_wildcard())
+      || self.trusted.iter().any(|rule| rule.matches(dest));
     if dest.ip.is_some_and(is_non_public_ip) && !explicit {
       return Some(format!("{} is not a public address & is not explicitly allowed", describe(dest)));
     }
@@ -71,9 +91,13 @@ impl Policy {
     if let Some(rule) = self.deny.iter().find(|rule| rule.is_host() && rule.matches(&dest)) {
       return Some(format!("{} is denied by \"{rule}\"", describe(&dest)));
     }
-    let undecided = self.allow.is_empty() || self.allow.iter().any(|rule| !rule.is_host());
-    if !undecided && !self.allow.iter().any(|rule| rule.matches(&dest)) {
+    // Only host rules can be checked without an address, any other rule may still match once resolved.
+    let decided = |rules: &[Rule]| !rules.is_empty() && rules.iter().all(Rule::is_host);
+    if decided(&self.allow) && !self.allow.iter().any(|rule| rule.matches(&dest)) {
       return Some(format!("{} is not in the allow list", describe(&dest)));
+    }
+    if decided(&self.bot_allow) && !self.bot_allow.iter().any(|rule| rule.matches(&dest)) {
+      return Some(format!("{} is not in the bot's allow list", describe(&dest)));
     }
     None
   }
@@ -168,6 +192,45 @@ mod tests {
     assert!(check(&trusting(&[]), "other.corp.example", 443, "10.0.0.1").is_some());
     // Trust never adds to the allow list.
     assert!(check(&trusting(&["a.com"]), "ghe.corp.example", 443, "10.0.0.1").unwrap().contains("allow list"));
+  }
+
+  #[test]
+  fn the_bots_allow_list_is_a_ceiling_the_allow_list_cannot_widen() {
+    let bot = |allow: &[&str], bot_allow: &[&str]| policy(allow, &[]).with_bot_allow(bot_allow).unwrap();
+    let open = bot(&[], &["*.example.com"]);
+    assert_eq!(check(&open, "api.example.com", 443, "1.1.1.1"), None);
+    let reason = check(&open, "other.com", 443, "1.1.1.1").unwrap();
+    assert!(reason.contains("is not in the bot's allow list"), "{reason}");
+
+    // Both lists must allow it.
+    let both = bot(&["api.example.com", "other.com"], &["*.example.com"]);
+    assert_eq!(check(&both, "api.example.com", 443, "1.1.1.1"), None);
+    assert!(check(&both, "other.com", 443, "1.1.1.1").unwrap().contains("bot's allow list"));
+    assert!(check(&both, "www.example.com", 443, "1.1.1.1").unwrap().contains("is not in the allow list"));
+
+    // Deny still wins, & no bot allow list means no ceiling.
+    let denied = policy(&[], &["evil.example.com"]).with_bot_allow(&["*.example.com"]).unwrap();
+    assert!(check(&denied, "evil.example.com", 443, "1.1.1.1").unwrap().contains("denied"));
+    assert_eq!(check(&bot(&[], &[]), "other.com", 443, "1.1.1.1"), None);
+  }
+
+  #[test]
+  fn the_bots_allow_list_can_explicitly_allow_non_public_addresses() {
+    let bot = |bot_allow: &[&str]| policy(&[], &[]).with_bot_allow(bot_allow).unwrap();
+    assert_eq!(check(&bot(&["ghe.corp.example"]), "ghe.corp.example", 443, "10.0.0.1"), None);
+    assert_eq!(check(&bot(&["10.0.0.0/8"]), "a.corp.example", 443, "10.0.0.1"), None);
+    assert!(check(&bot(&["*.corp.example"]), "a.corp.example", 443, "10.0.0.1").is_some());
+  }
+
+  #[test]
+  fn prechecks_apply_the_bots_allow_list() {
+    let host_only = policy(&[], &[]).with_bot_allow(&["example.com"]).unwrap();
+    assert!(host_only.precheck("other.com", 443).unwrap().contains("bot's allow list"));
+    assert_eq!(host_only.precheck("example.com", 443), None);
+
+    let cidr = policy(&[], &[]).with_bot_allow(&["10.0.0.0/8"]).unwrap();
+    assert_eq!(cidr.precheck("anything.com", 443), None);
+    assert!(cidr.precheck("8.8.8.8", 443).is_some());
   }
 
   #[test]

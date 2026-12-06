@@ -63,12 +63,14 @@ A refused request gets a `403` (or `400`/`501`) from the proxy itself, with the 
 | `example.com:8443`       | a host or IP address, on that port only                  |
 | `[::1]:8080`             | an IPv6 address, on that port only                       |
 
-`deny` always wins. An empty `allow` allows every destination, a non-empty one only those it matches. Addresses that are
-not on the internet (loopback, private, link-local like cloud metadata, reserved, ...) are refused even when allowed,
-unless an IP/CIDR rule or a host rule without a wildcard explicitly allows them. So a plugin can't reach the docker
-host, other containers or `169.254.169.254`, including through DNS that it controls. The `hosts` of a plugin's secrets
-(without a wildcard) count as explicitly allowing their own non-public addresses too, eg: a GitHub Enterprise server on
-a private network, as only the bot config sets them. They never add to `allow`.
+`deny` always wins. An empty `allow` allows every destination, a non-empty one only those it matches. The bot config's
+`network.allow` (`bot_allow` in a `spec::SessionSpec`) works the same way but is a ceiling on top of a plugin's `allow`:
+when it isn't empty a destination must match both, so a repo's config can't widen it. Addresses that are not on the
+internet (loopback, private, link-local like cloud metadata, reserved, ...) are refused even when allowed, unless an
+IP/CIDR rule or a host rule without a wildcard (in either list) explicitly allows them. So a plugin can't reach the
+docker host, other containers or `169.254.169.254`, including through DNS that it controls. The `hosts` of a plugin's
+secrets (without a wildcard) count as explicitly allowing their own non-public addresses too, eg: a GitHub Enterprise
+server on a private network, as only the bot config sets them. They never add to `allow`.
 
 ## Secrets & OIDC
 

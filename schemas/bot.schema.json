@@ -287,6 +287,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "allow": {
+          "description": "The only destinations any plugin may reach, when not empty. On top of a plugin's own `network.allow`, which can't widen it: a destination must match both. A non-wildcard IP, CIDR or host rule here also lets plugins reach that private address, eg: a GitHub Enterprise server.",
+          "$ref": "#/$defs/networkRules"
+        },
         "deny": {
           "description": "Destinations no plugin may ever reach, added to the `network.deny` of every plugin, eg: a cloud metadata endpoint.",
           "$ref": "#/$defs/networkRules"

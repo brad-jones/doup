@@ -82,6 +82,7 @@ impl ConfigFile for DoupBotConfigFile {
     for (name, secret) in &self.secrets {
       check_rules(&secret.hosts, &format!("/secrets/{name}/hosts"), view)?;
     }
+    check_rules(&self.network.allow, "/network/allow", view)?;
     check_rules(&self.network.deny, "/network/deny", view)?;
     let shared = self.auth.as_mut().and_then(|auth| auth.ssh.as_mut());
     let repos = self.repos.iter_mut().filter_map(|repo| match &mut repo.auth {
@@ -705,7 +706,7 @@ repos:
           "hosts": ["acme.jfrog.io"],
         },
       },
-      "network": { "deny": ["169.254.169.254"] },
+      "network": { "allow": ["*.github.com"], "deny": ["169.254.169.254"] },
       "repos": [{ "origin": "https://github.com/a/b.git" }],
     });
     dir.child("doupbot.json").write_str(&config.to_string()).unwrap();
@@ -721,6 +722,7 @@ repos:
     assert_eq!(merged.secrets["github_token"].source, SecretSource::Value("ghp_x".into()));
     assert_eq!(merged.secrets["npm"].hosts, ["registry.npmjs.org"]);
     assert!(matches!(merged.secrets["jfrog"].source, SecretSource::Oidc(_)));
+    assert_eq!(merged.network.allow, ["*.github.com"]);
     assert_eq!(merged.network.deny, ["169.254.169.254"]);
     assert_eq!(merged.proxy.cache, ProxyCache::Off);
     // The file keeps its env refs, so saving it never writes a secret.
@@ -731,6 +733,15 @@ repos:
 
   #[test]
   fn invalid_network_rules_and_secret_names_are_rejected() {
+    let err = DoupBotConfigFile::from_json(
+      &json!({ "network": { "allow": ["not a host"] }, "repos": [{ "origin": "https://a/b.git" }] }).to_string(),
+    )
+    .unwrap_err();
+    assert!(
+      matches!(err, ConfigError::InvalidNetworkRule { ref pointer, .. } if pointer == "/network/allow/0"),
+      "{err}"
+    );
+
     let err = DoupBotConfigFile::from_json(
       &json!({ "network": { "deny": ["not a host"] }, "repos": [{ "origin": "https://a/b.git" }] }).to_string(),
     )

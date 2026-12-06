@@ -145,6 +145,7 @@ fn spec(allow: &[&str], deny: &[&str], cache: bool) -> SessionSpec {
     id: "test".into(),
     allow: allow.iter().map(ToString::to_string).collect(),
     deny: deny.iter().map(ToString::to_string).collect(),
+    bot_allow: vec![],
     cache,
     secrets: vec![SessionSecret {
       name: "token".into(),
@@ -270,6 +271,27 @@ async fn non_public_and_denied_destinations_are_refused() {
   let logs = denied.logs.lock().unwrap();
   assert!(logs.iter().any(|entry| entry.method == "CONNECT" && entry.decision == Decision::Denied));
   assert_eq!(upstream.hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_bots_allow_list_limits_what_a_plugins_allow_list_permits() {
+  let upstream = start_upstream(None).await;
+  let port = upstream.addr.port();
+
+  let mut limited = spec(&["localhost"], &[], false);
+  limited.bot_allow = vec!["example.com".into()];
+  let limited = start_proxy(limited, None, None).await;
+  let (status, headers, _) = http_get(&limited, &format!("http://localhost:{port}/"), "x").await;
+  assert_eq!(status, StatusCode::FORBIDDEN);
+  assert!(headers["x-doup-reason"].to_str().unwrap().contains("bot's allow list"));
+  assert_eq!(upstream.hits.load(Ordering::SeqCst), 0);
+
+  let mut allowed = spec(&["localhost"], &[], false);
+  allowed.bot_allow = vec!["localhost".into()];
+  let allowed = start_proxy(allowed, None, None).await;
+  let (status, ..) = http_get(&allowed, &format!("http://localhost:{port}/"), "x").await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(upstream.hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

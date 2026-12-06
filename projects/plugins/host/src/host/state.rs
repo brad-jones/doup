@@ -116,7 +116,14 @@ mod tests {
   #[test]
   fn nothing_is_granted_until_asked_for() {
     let session = doup_proxy::session::Session::new(
-      doup_proxy::spec::SessionSpec { id: "test".into(), allow: vec![], deny: vec![], cache: false, secrets: vec![] },
+      doup_proxy::spec::SessionSpec {
+        id: "test".into(),
+        allow: vec![],
+        deny: vec![],
+        bot_allow: vec![],
+        cache: false,
+        secrets: vec![],
+      },
       doup_proxy::session::SessionOptions::default(),
     )
     .unwrap();

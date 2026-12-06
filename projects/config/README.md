@@ -113,6 +113,10 @@ secrets: # optional, secrets plugins may use as `${secret:NAME}` but never see
     oidc: { provider: jfrog, url: https://acme.jfrog.io, provider_name: github }
     hosts: [acme.jfrog.io]
 network: # optional
+  allow: [
+    api.github.com,
+    "*.githubusercontent.com",
+  ] # no plugin may reach anything else, on top of its own `network.allow`
   deny: [169.254.169.254] # no plugin may ever reach these, added to every plugin's `network.deny`
 proxy: # optional
   cache: { max_size: 1073741824, max_entry_size: 104857600 } # the defaults, or `false` to turn it off
@@ -161,8 +165,9 @@ repos:
   snake_case, eg: `DOUP_BOT_SECRETS__GITHUB_TOKEN__VALUE='${env:GITHUB_TOKEN}'` &
   `DOUP_BOT_SECRETS__GITHUB_TOKEN__HOSTS__0=api.github.com`. Each is a `BotSecret`: a `value` or an `oidc` credential
   (`azure`, `jfrog`, `aws`, `cloudsmith` or `gcp`, see the schema), & at least one of `hosts`.
-- `network.deny`, & every secret's `hosts`, are [network rules](../proxy/README.md#rules), checked when the config is
-  loaded (a rule using `${env:...}` only in the resolved view), failing with `ConfigError::InvalidNetworkRule`.
+- `network.allow`, `network.deny`, & every secret's `hosts`, are [network rules](../proxy/README.md#rules), checked when
+  the config is loaded (a rule using `${env:...}` only in the resolved view), failing with
+  `ConfigError::InvalidNetworkRule`.
 - `proxy.cache` (a `ProxyCache`) is the response cache shared by every plugin & every run, in `$DOUP_CACHE_DIR/proxy`.
   It takes `true`/`false` (or `"true"`/`"false"` from the env) or its limits in bytes.
 
@@ -222,8 +227,9 @@ what's needed to run it behind the proxy:
   The plugin never sees a secret. `NAME` must match `[a-z][a-z0-9_]*` & `$${secret:` gives a literal `${secret:`.
 - A secret the bot config doesn't have fails with `ConfigError::UnknownSecret`, & a plugin with `network: false` that
   references any with `ConfigError::SecretsNeedNetwork`.
-- Its network defaults to every public destination with the cache on, & the bot config's `network.deny` is always added
-  to its `deny`.
+- Its network defaults to every public destination with the cache on. The bot config's `network.deny` is always added to
+  its `deny`, & the bot config's `network.allow` (when not empty) is a ceiling its own `allow` can't widen: a
+  destination must match both.
 
 Secret references are never resolved by loading the config: both views keep them as written, so
 [fingerprints](../core/src/fingerprint.rs), which hash the literal view, never change when a secret is rotated. The

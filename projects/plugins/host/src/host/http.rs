@@ -125,6 +125,7 @@ mod tests {
       id: "test".into(),
       allow: allow.iter().map(ToString::to_string).collect(),
       deny: vec![],
+      bot_allow: vec![],
       cache: false,
       secrets: vec![SessionSecret {
         name: "token".into(),

@@ -42,7 +42,7 @@
               "additionalProperties": false,
               "properties": {
                 "allow": {
-                  "description": "Only these destinations may be reached, empty allows every public destination.",
+                  "description": "Only these destinations may be reached, empty allows every public destination. The bot config's `network.allow`, when set, limits it further.",
                   "$ref": "#/$defs/networkRules"
                 },
                 "deny": {

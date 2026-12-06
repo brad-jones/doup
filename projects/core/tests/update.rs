@@ -607,6 +607,7 @@ macro_rules! update_tests {
       let secret = BotSecret { source: SecretSource::Value("ghp_real".into()), hosts: vec!["api.github.com".into()] };
       let context = ResolveContext {
         secrets: [("github_token".to_string(), secret)].into(),
+        allow: vec!["*.example.com".into()],
         deny: vec!["169.254.169.254".into()],
       };
       let report = updater(vec![remote.bot_repo()], &plugins).resolve_context(context).run().await;
@@ -619,6 +620,7 @@ macro_rules! update_tests {
         assert!(token.starts_with("doup_") && token != "ghp_real", "{token}");
         assert_eq!(plugin.secrets[0].source, SecretSource::Value("ghp_real".into()));
         assert_eq!(plugin.network.as_ref().unwrap().deny, ["169.254.169.254"]);
+        assert_eq!(plugin.network.as_ref().unwrap().bot_allow, ["*.example.com"]);
       }
       // Every plugin gets placeholders of its own.
       assert_ne!(placeholders[0], placeholders[1]);

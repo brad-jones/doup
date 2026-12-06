@@ -42,8 +42,8 @@
 //!   need, such as a read-only `/workspace` when discovering dependencies.
 //!
 //! - **HTTP**: outbound `wasi:http` requests are denied unless a session is created with `HttpPolicy::Proxied`,
-//!   which sends them through doup's proxy (see [`network`] & [`doup_proxy`]): the plugin's allow & deny rules
-//!   decide where they may go, placeholders are swapped for the secrets they stand for & the response cache is used.
+//!   which sends them through doup's proxy (see [`network`] & [`doup_proxy`]): the plugin's allow & deny rules (&
+//!   the bot config's) decide where they may go, placeholders are swapped for the secrets they stand for & the response cache is used.
 //!   Ecosystem plugins only get it for the calls that need it, while every platform plugin call (including pooled
 //!   sessions) has it, as talking to the platform is its job. A plugin with `network: false` never gets it.
 //!

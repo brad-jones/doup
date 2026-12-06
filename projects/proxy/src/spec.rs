@@ -131,6 +131,11 @@ pub struct SessionSpec {
   #[serde(default)]
   pub deny: Vec<String>,
 
+  /// The bot config's allow list: when not empty, a destination must match it as well as `allow`. A ceiling that
+  /// `allow` can't widen.
+  #[serde(default)]
+  pub bot_allow: Vec<String>,
+
   /// Whether the session's requests may be answered from & stored in the response cache.
   #[serde(default)]
   pub cache: bool,
