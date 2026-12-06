@@ -65,6 +65,23 @@ pub fn same_repo(a: &str, b: &str) -> bool {
   }
 }
 
+/// Where an HTTP(S) or SSH remote URL points, whatever the transport, see [`remote_location`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RemoteLocation {
+  /// The lowercased host, without any user or port, eg: `github.com`.
+  pub host: String,
+
+  /// The repo's path on the host, without a leading or trailing `/` or a trailing `.git`, eg: `brad-jones/doup`.
+  pub path: String,
+}
+
+/// The host & path of an HTTP(S) or SSH remote URL (scp-like included), so `git@github.com:a/b.git`,
+/// `ssh://git@github.com/a/b` & `https://github.com/a/b.git` all give `github.com` & `a/b`.
+/// `None` for any other URL, eg: a local path.
+pub fn remote_location(url: &str) -> Option<RemoteLocation> {
+  host_and_path(url).map(|(host, path)| RemoteLocation { host, path })
+}
+
 /// The lowercased host & trimmed path of an HTTP(S) or SSH remote URL.
 fn host_and_path(url: &str) -> Option<(String, String)> {
   let (host, path) = match RemoteUrl::parse(url).ok()? {
@@ -183,6 +200,22 @@ mod tests {
     }
     assert!(same_repo("/srv/a/b.git", "/srv/a/b/"));
     assert!(same_repo("file:///srv/a/b.git", "file:///srv/a/b"));
+  }
+
+  #[test]
+  fn remote_location_gives_the_host_and_path_of_network_urls_only() {
+    let location = |host: &str, path: &str| Some(RemoteLocation { host: host.into(), path: path.into() });
+    for url in ["https://user:secret@GitHub.com:443/a/b.git/", "git@github.com:a/b.git", "ssh://git@github.com:22/a/b"]
+    {
+      assert_eq!(remote_location(url), location("github.com", "a/b"), "{url}");
+    }
+    assert_eq!(
+      remote_location("https://git.example.com/group/sub/repo"),
+      location("git.example.com", "group/sub/repo")
+    );
+    for url in ["/srv/a/b.git", "file:///srv/a/b.git", "not a url://"] {
+      assert_eq!(remote_location(url), None, "{url}");
+    }
   }
 
   #[test]

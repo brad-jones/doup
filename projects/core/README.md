@@ -229,6 +229,28 @@ its version. Plugins that aren't present are reported & skipped. Wasm module ent
 name matches, & module paths, platform plugins & removing the last ecosystem plugin are rejected. Every plugin is
 checked before anything is written & the config's comments & formatting are kept.
 
+## Setting up a repo
+
+`init` is the core of `doup init`. It does no prompting itself, so the CLI can ask the questions and the logic can be
+tested on its own.
+
+- `init::discover` finds the repo and looks around it:
+  - its origin, and the platform matched to the origin's host in `init::platform::PLATFORMS`;
+  - the ecosystems whose manifests are in the repo, matched against `init::ecosystem::ECOSYSTEMS`, skipping anything in
+    `.gitignore`;
+  - any existing doup config.
+- `init::write` writes `doup.yaml` and the platform's CI files (eg: a GitHub Actions workflow) for the user's answers,
+  then locks the config with `lock::lock`. Every plugin is pinned to its latest published version. Plugins are resolved
+  and the config is validated before anything is written.
+
+These catalogs are the one place doup itself knows about specific platforms and ecosystems:
+
+- A new official ecosystem plugin needs one more `EcosystemInfo` entry.
+- A new platform needs a `PlatformInfo` entry, a `PlatformKind`, a `Platform` variant with its settings, and its prompts
+  in the CLI.
+- A host doup doesn't recognise is never assumed to be any particular platform, eg: GitHub Enterprise. The user picks
+  the platform instead.
+
 ## Plugins & testing
 
 The plugins are used through the `plugins::Platform`, `plugins::Ecosystem` & `plugins::PluginLoader` traits.

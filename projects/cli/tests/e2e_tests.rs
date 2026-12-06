@@ -87,6 +87,21 @@ fn test_cli_update_local_needs_a_git_repo() -> Result<()> {
 }
 
 #[test]
+fn test_cli_init_needs_a_terminal() -> Result<()> {
+  let repo = assert_fs::TempDir::new()?;
+  repo.child(".git").create_dir_all()?;
+  Command::cargo_bin("doup")?
+    .current_dir(repo.path())
+    .arg("init")
+    .stdin(std::process::Stdio::null())
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("doup init asks questions, so needs a terminal"));
+  repo.child("doup.yaml").assert(predicate::path::missing());
+  Ok(())
+}
+
+#[test]
 fn test_cli_cache_shows_and_clears_each_cache() -> Result<()> {
   use assert_fs::prelude::*;
 

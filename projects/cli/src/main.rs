@@ -17,7 +17,10 @@ struct Cli {
 
 #[tokio::main]
 async fn main() {
-  let cli = Cli::parse();
+  let mut cli = Cli::parse();
+  if matches!(cli.command, Commands::Init(_)) {
+    cli.log.prefer_quiet();
+  }
   logging::init(&cli.log);
   if let Err(err) = match cli.command {
     Commands::Init(args) => commands::init(args).await,

@@ -48,6 +48,14 @@ pub struct LogArgs {
 }
 
 impl LogArgs {
+  /// Shows only warnings & errors unless asked otherwise (`-v`, `-q` or [`LOG_ENV`]), for interactive commands whose
+  /// own output reads better without INFO logs mixed into it.
+  pub fn prefer_quiet(&mut self) {
+    if self.verbose == 0 && self.quiet == 0 {
+      self.quiet = 1;
+    }
+  }
+
   /// The default filter for the chosen verbosity.
   fn filter(&self) -> String {
     let (doup, others) = match (self.verbose, self.quiet) {
@@ -159,5 +167,17 @@ mod tests {
   #[test]
   fn verbose_and_quiet_conflict() {
     assert!(Cli::try_parse_from(["doup", "-v", "-q"]).is_err());
+  }
+
+  #[test]
+  fn prefer_quiet_only_applies_without_verbosity_flags() {
+    let preferring_quiet = |args: &[&str]| {
+      let mut log = Cli::parse_from(std::iter::once("doup").chain(args.iter().copied())).log;
+      log.prefer_quiet();
+      log.filter()
+    };
+    assert_eq!(preferring_quiet(&[]), filter(&["-q"]));
+    assert_eq!(preferring_quiet(&["-v"]), filter(&["-v"]));
+    assert_eq!(preferring_quiet(&["-qq"]), filter(&["-qq"]));
   }
 }

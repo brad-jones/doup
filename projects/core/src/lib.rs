@@ -26,6 +26,7 @@ pub mod cache;
 pub mod content;
 mod error;
 pub mod fingerprint;
+pub mod init;
 pub mod lock;
 mod plugin_name;
 pub mod plugins;

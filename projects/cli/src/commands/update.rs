@@ -34,7 +34,7 @@ pub async fn update(args: UpdateArgs) -> Result<()> {
     }
   };
   let report = updater.dry_run(args.dry_run).run().await;
-  print!("{}", render(&report));
+  print!("{}", render(&report, Detail::Full));
 
   let failed = report.failed_repos().count();
   if failed > 0 {
@@ -43,16 +43,26 @@ pub async fn update(args: UpdateArgs) -> Result<()> {
   Ok(())
 }
 
-/// A summary of `report` for humans: every action taken (or planned) in each repo, why, & any errors.
-fn render(report: &UpdateReport) -> String {
+/// How much of an [`UpdateReport`] [`render`] shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Detail {
+  /// Every action, why it was taken & any errors.
+  Full,
+
+  /// Every action & any errors, but not why, for a quick overview.
+  Brief,
+}
+
+/// A summary of `report` for humans: every action taken (or planned) in each repo, why (see [`Detail`]), & any errors.
+pub(crate) fn render(report: &UpdateReport, detail: Detail) -> String {
   let mut out = String::new();
   for repo in report.repos() {
-    render_repo(&mut out, repo);
+    render_repo(&mut out, repo, detail);
   }
   out
 }
 
-fn render_repo(out: &mut String, repo: &RepoReport) {
+fn render_repo(out: &mut String, repo: &RepoReport, detail_level: Detail) {
   let _ = writeln!(out, "\n{}", repo.origin());
   for err in repo.dependency_errors() {
     let _ = writeln!(out, "  {:<13} {}", "error", chain(err));
@@ -68,7 +78,9 @@ fn render_repo(out: &mut String, repo: &RepoReport) {
       _ => ("unknown", None),
     };
     let _ = writeln!(out, "  {status:<13} {}", report.action());
-    let _ = writeln!(out, "  {:<13} {}", "", report.action().reason());
+    if detail_level == Detail::Full {
+      let _ = writeln!(out, "  {:<13} {}", "", report.action().reason());
+    }
     if let Some(detail) = detail {
       let _ = writeln!(out, "  {:<13} {detail}", "");
     }

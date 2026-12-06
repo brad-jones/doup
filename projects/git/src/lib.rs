@@ -42,8 +42,8 @@ pub use local_repo::LocalRepo;
 pub use options::CloneOptions;
 pub use worktree::Worktree;
 
+pub use remote_url::{RemoteLocation, redact as redact_url, remote_location, same_repo};
 use remote_url::{RemoteUrl, redact};
-pub use remote_url::{redact as redact_url, same_repo};
 use spire_enum::prelude::delegated_enum;
 use std::io::ErrorKind;
 use std::path::Path;

@@ -58,6 +58,14 @@ struct Target {
   config_dir: Option<PathBuf>,
 }
 
+/// The git implementation `kind` names.
+pub(crate) fn git_for(kind: GitBackendKind) -> Git {
+  match kind {
+    GitBackendKind::GitCli => Git::new(GitCli),
+    GitBackendKind::Grit => Git::new(Grit),
+  }
+}
+
 impl Updater<WasmPlugins> {
   /// Updates `repos` using `git`, with the default [`Concurrency`] & WASM plugins.
   ///
@@ -87,10 +95,7 @@ impl Updater<WasmPlugins> {
 
   /// Updates the repos in `config`, with its git backend, concurrency, repo env, shared auth, secrets, network & proxy.
   pub fn from_config(config: &DoupBotConfigFile) -> Self {
-    let git = match config.git_backend {
-      GitBackendKind::GitCli => Git::new(GitCli),
-      GitBackendKind::Grit => Git::new(Grit),
-    };
+    let git = git_for(config.git_backend);
     let proxy = ProxySettings::new(config.proxy.image.clone(), config.proxy.cache.options());
     if config.proxy.disabled {
       warn!("the proxy is disabled: plugins get the real secrets & no network rules are enforced");

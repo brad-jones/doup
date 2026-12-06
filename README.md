@@ -23,6 +23,26 @@ the project.
 
 The obvious intention is to eventually completely replace this with a full-fledged dependency updater bot.
 
+## Getting Started
+
+Run `doup init` in a checkout of your repo. It asks a few questions and suggests answers based on what it finds:
+
+1. **Platform**: worked out from the `origin` remote's host. Only GitHub is supported today. If doup doesn't recognise
+   the host (eg: a self-hosted GitHub Enterprise Server), you pick the platform yourself.
+2. **Ecosystems**: worked out from the manifests in the repo (eg: `Cargo.toml` → `cargo`), skipping anything in
+   `.gitignore`.
+3. **CI**: how often to run doup (hourly, daily, weekly or your own cron expression) and in which time zone. It also
+   asks which GitHub App secrets mint doup's token, suggesting any already used by `actions/create-github-app-token` in
+   your workflows. Without an app the workflow's own token is used, but the pull requests it opens won't trigger your
+   other workflows, so their checks won't run.
+
+Then it writes `doup.yaml`, `doup.lock` (every plugin pinned to its latest version) and `.github/workflows/doup.yaml`.
+Last, it offers a dry run (see [Trying out a config locally](#trying-out-a-config-locally)) using a token from
+`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`.
+
+`doup init` is interactive only, so it fails without a terminal. To set up a repo by script, write the files yourself,
+as described below. `doup add` and `doup remove` change the ecosystem plugins afterwards.
+
 ## Using the GitHub Action
 
 The easiest way to run doup against your repo is with the GitHub Action. The version of the action is the version of
@@ -107,7 +127,8 @@ Logs are written to stderr. Each level has a purpose:
 
 `-v` shows DEBUG (incl. every request a plugin makes, through its proxy) & `-vv` TRACE logs of doup's own crates, `-q`
 only warnings & `-qq` only errors. Third party crates (TLS, wasmtime, docker, ...) stay at warnings unless `-vvv`
-(debug) or `-vvvv` (trace) is given, which is extremely noisy.
+(debug) or `-vvvv` (trace) is given, which is extremely noisy. `doup init` acts as if `-q` were given, unless any of
+these flags are, so its logs don't get in the way of its questions.
 
 `DOUP_LOG` overrides the flags. A bare level, eg: `DOUP_LOG=debug`, is the same as `-v`. For anything more precise use
 [`EnvFilter` directives](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html), eg:

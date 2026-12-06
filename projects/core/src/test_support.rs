@@ -1,4 +1,4 @@
-//! What the tests of [`add`](crate::add) & [`remove`](crate::remove) share.
+//! What the tests of [`add`](crate::add), [`remove`](crate::remove) & [`init`](crate::init) share.
 
 use crate::add::{AddError, AddReport, AddRequest, add};
 use crate::lock::PackageClient;
@@ -36,7 +36,7 @@ impl Fixture {
     fixture
   }
 
-  fn publish(&self, namespace: &str, name: &str, version: &str) {
+  pub(crate) fn publish(&self, namespace: &str, name: &str, version: &str) {
     let dir = self.registry.path().join(namespace).join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(format!("{version}.wasm")), format!("{name}@{version}")).unwrap();
