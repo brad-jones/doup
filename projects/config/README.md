@@ -60,10 +60,14 @@ The rest of `ConfigFile` does each step on its own:
 | `from_json` / `from_yaml`           | Parses, validates and hydrates a string, giving the literal view.                            |
 | `to_json` / `to_yaml`               | Serializes back to a string.                                                                 |
 | `from_env(env_prefix)`              | Builds a config from env vars alone, giving the resolved view.                               |
-| `save()`                            | `to_file` back to where `from_file` read it from.                                            |
+| `save()`                            | Writes back to where `from_file` read it from, keeping a YAML file's comments, see below.    |
 
 Every config round trips: `$schema` is kept if the file has one, and an SSH key given as a `key_path` is written back as
 the path, not the key.
+
+`save()` edits a YAML file in place with [yaml-edit](https://crates.io/crates/yaml-edit): only the values that changed
+are rewritten, so comments, blank lines, quoting & key order survive. The edited file must read back exactly as
+`to_yaml` would have it, otherwise (or for a JSON file) it's rewritten whole, like `to_file`.
 
 ### Finding the file
 

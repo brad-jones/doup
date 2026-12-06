@@ -17,6 +17,7 @@ ssh-key = "0.6.7"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 toml = "1.2"
+yaml-edit = "0.3.6"
 
 [dev-dependencies]
 assert_fs = "1.1.4"

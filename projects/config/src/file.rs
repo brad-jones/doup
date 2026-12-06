@@ -1,5 +1,5 @@
 use super::interpolate::{self, Vars};
-use super::{ConfigError, env};
+use super::{ConfigError, env, yaml_patch};
 use jsonschema::ValidationError;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -179,11 +179,21 @@ pub trait ConfigFile: Serialize + DeserializeOwned + Sized {
 
   /// Saves the config back to the file it was loaded from.
   ///
+  /// A YAML file is edited in place, only the values that changed are rewritten, so its comments & formatting are
+  /// kept. Should that not be possible it's rewritten whole, like [`Self::to_file`], as is a JSON file.
+  ///
   /// Fails with [`ConfigError::NoSource`] if the config was not loaded from a file.
   fn save(&self) -> Result<(), ConfigError> {
     let Some(path) = self.source() else {
       return Err(ConfigError::NoSource);
     };
+    if matches!(path.extension().and_then(|e| e.to_str()), Some("yaml" | "yml"))
+      && let Ok(original) = read_to_string(path)
+    {
+      let new = self.to_yaml()?;
+      let data = yaml_patch::patch(&original, &new).unwrap_or(new);
+      return write(path, data).map_err(|source| ConfigError::Write { path: path.to_path_buf(), source });
+    }
     self.to_file(path)
   }
 
@@ -364,6 +374,18 @@ mod tests {
     let saved = std::fs::read_to_string(file.path()).unwrap();
     assert!(parse_json(&saved).is_err(), "{saved}");
     assert_eq!(TestConfig::from_file(file.path()).unwrap(), config);
+  }
+
+  #[test]
+  fn save_keeps_the_comments_of_a_yaml_file() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.child("doup-config-test.yml");
+    file.write_str("# A comment.\nname: a # the name\n").unwrap();
+
+    let mut config = TestConfig::from_file(file.path()).unwrap();
+    config.name = "b".into();
+    config.save().unwrap();
+    assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "# A comment.\nname: b # the name\n");
   }
 
   #[test]
