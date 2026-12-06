@@ -210,6 +210,16 @@ plugin that's already locked, resolves the rest to the highest published version
 entries no plugin uses anymore & writes `doup.lock` only when it changed. Every package is downloaded (unless cached),
 so locking also verifies the lock & warms the cache. Env overrides are ignored, as the lock is for the file.
 
+## Adding plugins
+
+`add::add` is what `doup add` runs: it adds ecosystem plugins to the repo config, then locks them with `lock::lock`.
+Each plugin is a package reference (`namespace:package[@requirement]`) or the short name of an official one, eg: `cargo`
+for `doup:ecosystem-plugin-cargo`. A plugin given without a requirement is pinned to its latest published version, like
+`cargo add`. Plugins already in the config (by `DoupRepoPlugin::name`) are left alone, as are repeats. Wasm module paths
+& platform plugins are rejected, the platform is `doup init`'s job. Every plugin is resolved before anything is written,
+so one that can't be leaves the config & lock untouched, & the config's comments & formatting are kept, see
+doup-config's `save()`.
+
 ## Plugins & testing
 
 The plugins are used through the `plugins::Platform`, `plugins::Ecosystem` & `plugins::PluginLoader` traits.

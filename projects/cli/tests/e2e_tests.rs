@@ -1,6 +1,6 @@
-use assert_cmd::prelude::*;
-//use assert_fs::prelude::*;
 use anyhow::Result;
+use assert_cmd::prelude::*;
+use assert_fs::prelude::*;
 use predicates::prelude::*;
 use std::process::Command;
 
@@ -17,8 +17,6 @@ fn test_cli_help_flag() -> Result<()> {
 
 #[test]
 fn test_cli_lock_reports_what_it_locked() -> Result<()> {
-  use assert_fs::prelude::*;
-
   let repo = assert_fs::TempDir::new()?;
   repo.child(".git").create_dir_all()?;
   Command::cargo_bin("doup")?
@@ -35,6 +33,23 @@ fn test_cli_lock_reports_what_it_locked() -> Result<()> {
     .assert()
     .success()
     .stdout(predicate::str::contains("no package plugins to lock"));
+  Ok(())
+}
+
+#[test]
+fn test_cli_add_rejects_what_it_cannot_add() -> Result<()> {
+  let repo = assert_fs::TempDir::new()?;
+  repo.child(".git").create_dir_all()?;
+  let add = |plugin: &str| -> Result<assert_cmd::assert::Assert> {
+    Ok(Command::cargo_bin("doup")?.args(["add", "--dir"]).arg(repo.path()).arg(plugin).assert())
+  };
+  add("cargo")?.failure().stderr(predicate::str::contains("no doup config file found"));
+
+  let config = "platform: { use: ./platform.wasm }\necosystems: [{ use: ./eco.wasm }]\n";
+  repo.child("doup.yaml").write_str(config)?;
+  add("./plugin.wasm")?.failure().stderr(predicate::str::contains("only published plugins can be added"));
+  add("doup:platform-plugin-github")?.failure().stderr(predicate::str::contains("is a platform plugin"));
+  repo.child("doup.yaml").assert(config);
   Ok(())
 }
 
