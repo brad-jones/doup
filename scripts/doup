@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+task build:cli build:plugins build:proxy:image
+exec "$script_dir/../target/release/doup" "$@"

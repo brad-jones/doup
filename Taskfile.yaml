@@ -203,6 +203,27 @@ tasks:
     desc: Builds the doup CLI project for a given target
     deps:
       - init:rustup
+    # The doup-cli crate & every workspace crate it depends on, directly or transitively.
+    sources:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - projects/cli/Cargo.toml
+      - projects/cli/src/**/*.rs
+      - projects/config/Cargo.toml
+      - projects/config/src/**/*.rs
+      - projects/core/Cargo.toml
+      - projects/core/src/**/*.rs
+      - projects/git/Cargo.toml
+      - projects/git/build.rs
+      - projects/git/src/**/*.rs
+      - projects/plugins/host/Cargo.toml
+      - projects/plugins/host/src/**/*.rs
+      - projects/plugins/wit/*.wit
+      - projects/proxy/Cargo.toml
+      - projects/proxy/src/**/*.rs
+    generates:
+      - target/{{if .TARGET}}{{.TARGET}}/{{end}}release/doup{{if eq OS "windows"}}.exe{{end}}
     cmds:
       - mbx build -p doup-cli --release {{if .TARGET}}--target {{.TARGET}}{{end}}
 
@@ -224,6 +245,16 @@ tasks:
     vars:
       VERSION:
         sh: grep -m1 '^version' projects/proxy/Cargo.toml | cut -d '"' -f2
+    # The image is the output, so rather than `generates` rebuild whenever it's missing from the local docker.
+    sources:
+      - Cargo.toml
+      - Cargo.lock
+      - projects/proxy/Cargo.toml
+      - projects/proxy/src/**/*.rs
+      - projects/proxy/Dockerfile
+      - projects/proxy/Dockerfile.dockerignore
+    status:
+      - docker image inspect ghcr.io/brad-jones/doup/proxy:{{.VERSION}}
     cmds:
       - docker build -f projects/proxy/Dockerfile -t ghcr.io/brad-jones/doup/proxy:{{.VERSION}} .
 
@@ -248,6 +279,19 @@ tasks:
     desc: Builds the official doup WASM plugins
     deps:
       - init:rustup
+    # Each plugin crate is self contained, depending only on the wit contract its bindings are generated from.
+    sources:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - scripts/build-plugins.ts
+      - projects/plugins/wit/*.wit
+      - projects/plugins/*/*/Cargo.toml
+      - projects/plugins/*/*/src/**/*.rs
+    generates:
+      - target/wasm32-wasip3/release/doup_ecosystem_plugin_cargo.wasm
+      - target/wasm32-wasip3/release/doup_ecosystem_plugin_doup.wasm
+      - target/wasm32-wasip3/release/doup_platform_plugin_github.wasm
     cmds:
       - bun {{.TASKFILE_DIR}}/scripts/build-plugins.ts
 
@@ -260,13 +304,6 @@ tasks:
       - init:bun
     cmds:
       - bun {{.TASKFILE_DIR}}/projects/action/scripts/build.ts
-
-  run:lock:
-    desc: Runs the doup lock command
-    deps:
-      - build:cli
-    cmds:
-      - ./target/release/doup{{if eq OS "windows"}}.exe{{end}} lock
 
   run:update:
     desc: Runs a freshly built doup against freshly built plugins & proxy against this repo in local mode.
@@ -283,10 +320,7 @@ tasks:
       DOUP_REPO_PLATFORM__USE: "{{.TASKFILE_DIR}}/target/wasm32-wasip3/release/doup_platform_plugin_github.wasm"
       DOUP_REPO_ECOSYSTEMS__0__USE: "{{.TASKFILE_DIR}}/target/wasm32-wasip3/release/doup_ecosystem_plugin_cargo.wasm"
     cmds:
-      - task: build:cli
-      - task: build:plugins
-      - task: build:proxy:image
-      - time ./target/release/doup{{if eq OS "windows"}}.exe{{end}} update --local {{.CLI_ARGS}}
+      - time doup update --local {{.CLI_ARGS}}
 
   bump:version:
     desc: Bumps all workspace packages (including the WIT contract) to the given version number, typically generated with convco.
