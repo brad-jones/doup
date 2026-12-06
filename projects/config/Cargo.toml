@@ -1,6 +1,6 @@
 [package]
 name = "doup-config"
-version = "0.1.7"
+version = "0.2.0"
 edition = "2024"
 description = "Loads and validates doup's bot and per-repo configuration files."
 
