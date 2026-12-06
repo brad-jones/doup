@@ -14,6 +14,7 @@
 //! ```
 
 use crate::lock::{self, LockError, LockReport, PackageClient};
+use crate::plugin_name::{self, Rejected};
 use doup_config::ConfigError;
 use doup_config::file::ConfigFile;
 use doup_config::repo::{DoupRepoConfigFile, DoupRepoPlugin, PluginRef};
@@ -23,13 +24,6 @@ use semver::Version;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tracing::info;
-
-/// The namespace of the official doup plugins.
-const OFFICIAL_NAMESPACE: &str = "doup";
-
-/// What the package names of the official ecosystem & platform plugins start with.
-const ECOSYSTEM_PREFIX: &str = "ecosystem-plugin-";
-const PLATFORM_PREFIX: &str = "platform-plugin-";
 
 /// Why plugins could not be added.
 #[derive(Debug, thiserror::Error)]
@@ -239,18 +233,13 @@ pub async fn add(
 
 /// `requested` as a package reference, expanding the short name of an official ecosystem plugin.
 fn expand(requested: &str) -> Result<String, AddError> {
-  if requested.ends_with(".wasm") {
-    return Err(AddError::ModulePath { plugin: requested.to_string() });
-  }
-  let expanded = match requested.contains(':') {
-    true => requested.to_string(),
-    false => format!("{OFFICIAL_NAMESPACE}:{ECOSYSTEM_PREFIX}{requested}"),
-  };
-  let package = expanded.split_once('@').map_or(expanded.as_str(), |(package, _)| package);
-  if package.strip_prefix(&format!("{OFFICIAL_NAMESPACE}:")).is_some_and(|name| name.starts_with(PLATFORM_PREFIX)) {
-    return Err(AddError::PlatformPlugin { plugin: requested.to_string() });
-  }
-  Ok(expanded)
+  plugin_name::expand(requested).map_err(|rejected| {
+    let plugin = requested.to_string();
+    match rejected {
+      Rejected::ModulePath => AddError::ModulePath { plugin },
+      Rejected::PlatformPlugin => AddError::PlatformPlugin { plugin },
+    }
+  })
 }
 
 /// The highest published version of `plugin` matching its requirement, downloading it into the cache.
@@ -269,54 +258,10 @@ async fn resolve(plugin: &DoupRepoPlugin, packages: &PackageClient) -> Result<Ve
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::test_support::Fixture;
   use doup_config::lock::DoupLockFile;
-  use doup_plugin_host::wkg::WkgConfig;
-  use tempfile::TempDir;
 
   const CONFIG: &str = "# Comments are kept.\nplatform:\n  use: ./platform.wasm\n\necosystems:\n  # Rust\n  - use: doup:ecosystem-plugin-cargo@0.1\n";
-
-  /// A repo dir with a doup config, plus a local registry the `doup` & `test` namespaces resolve to.
-  struct Fixture {
-    repo: TempDir,
-    registry: TempDir,
-    packages: PackageClient,
-    _cache: TempDir,
-  }
-
-  impl Fixture {
-    fn new() -> Self {
-      let (repo, registry, cache) = (TempDir::new().unwrap(), TempDir::new().unwrap(), TempDir::new().unwrap());
-      // Stops the config search from leaving the repo.
-      std::fs::create_dir(repo.path().join(".git")).unwrap();
-      std::fs::write(repo.path().join("doup.yaml"), CONFIG).unwrap();
-      let config = WkgConfig::from_toml(&format!(
-        "[namespace_registries]\ndoup = \"local.test\"\ntest = \"local.test\"\n[registry.\"local.test\"]\ndefault = \"local\"\n[registry.\"local.test\".local]\nroot = {:?}\n",
-        registry.path().display().to_string()
-      ))
-      .unwrap();
-      let packages = PackageClient::with_config(config, cache.path().to_path_buf());
-      let fixture = Self { repo, registry, packages, _cache: cache };
-      fixture.publish("doup", "ecosystem-plugin-cargo", "0.1.0");
-      fixture.publish("doup", "ecosystem-plugin-npm", "2.0.0");
-      fixture.publish("doup", "ecosystem-plugin-npm", "2.1.0");
-      fixture.publish("test", "other", "1.0.0");
-      fixture
-    }
-
-    fn publish(&self, namespace: &str, name: &str, version: &str) {
-      let dir = self.registry.path().join(namespace).join(name);
-      std::fs::create_dir_all(&dir).unwrap();
-      std::fs::write(dir.join(format!("{version}.wasm")), format!("{name}@{version}")).unwrap();
-    }
-
-    async fn add(&self, request: AddRequest) -> Result<AddReport, AddError> {
-      add(Some(self.repo.path()), &request, &self.packages).await
-    }
-
-    fn config(&self) -> String {
-      std::fs::read_to_string(self.repo.path().join("doup.yaml")).unwrap()
-    }
-  }
 
   fn summary(report: &AddReport) -> Vec<String> {
     report
@@ -328,7 +273,7 @@ mod tests {
 
   #[tokio::test]
   async fn adds_new_plugins_pinning_short_names_and_locks_them() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(CONFIG);
     let report = fixture.add(AddRequest::new(["npm", "test:other@1", "cargo", "npm"])).await.unwrap();
     assert_eq!(
       summary(&report),
@@ -351,7 +296,7 @@ mod tests {
 
   #[tokio::test]
   async fn writes_nothing_in_a_dry_run_or_when_every_plugin_is_present() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(CONFIG);
     let report = fixture.add(AddRequest::new(["npm@2.0"]).dry_run(true)).await.unwrap();
     assert_eq!(summary(&report), ["npm@2.0 doup:ecosystem-plugin-npm@2.0 Some(\"2.1.0\") Added"]);
     assert!(!report.written() && report.lock().is_none());
@@ -364,7 +309,7 @@ mod tests {
 
   #[tokio::test]
   async fn rejects_plugins_that_cannot_be_added_without_writing_anything() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(CONFIG);
     let err = fixture.add(AddRequest::new(["./plugin.wasm"])).await.unwrap_err();
     assert!(matches!(err, AddError::ModulePath { ref plugin } if plugin == "./plugin.wasm"), "{err:?}");
 
@@ -383,7 +328,7 @@ mod tests {
 
   #[tokio::test]
   async fn fails_without_plugins_or_a_config() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(CONFIG);
     let err = fixture.add(AddRequest::new(Vec::<String>::new())).await.unwrap_err();
     assert!(matches!(err, AddError::NoPlugins), "{err:?}");
 

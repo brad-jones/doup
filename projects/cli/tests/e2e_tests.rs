@@ -54,6 +54,26 @@ fn test_cli_add_rejects_what_it_cannot_add() -> Result<()> {
 }
 
 #[test]
+fn test_cli_remove_rejects_what_it_cannot_remove() -> Result<()> {
+  let repo = assert_fs::TempDir::new()?;
+  repo.child(".git").create_dir_all()?;
+  let remove = |args: &[&str]| -> Result<assert_cmd::assert::Assert> {
+    Ok(Command::cargo_bin("doup")?.args(["remove", "--dir"]).arg(repo.path()).args(args).assert())
+  };
+  remove(&["cargo"])?.failure().stderr(predicate::str::contains("no doup config file found"));
+
+  let config = "platform: { use: ./platform.wasm }\necosystems: [{ use: doup:ecosystem-plugin-cargo@0.1 }]\n";
+  repo.child("doup.yaml").write_str(config)?;
+  remove(&["./plugin.wasm"])?.failure().stderr(predicate::str::contains("only published plugins can be removed"));
+  remove(&["doup:platform-plugin-github"])?.failure().stderr(predicate::str::contains("is a platform plugin"));
+  remove(&["cargo@0.1"])?.failure().stderr(predicate::str::contains("plugins are removed by name alone"));
+  remove(&["cargo"])?.failure().stderr(predicate::str::contains("without an ecosystem plugin"));
+  remove(&["--dry-run", "npm"])?.success().stdout(predicate::str::contains("not present  npm"));
+  repo.child("doup.yaml").assert(config);
+  Ok(())
+}
+
+#[test]
 fn test_cli_update_local_needs_a_git_repo() -> Result<()> {
   let dir = assert_fs::TempDir::new()?;
   Command::cargo_bin("doup")?

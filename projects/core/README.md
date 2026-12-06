@@ -220,6 +220,15 @@ for `doup:ecosystem-plugin-cargo`. A plugin given without a requirement is pinne
 so one that can't be leaves the config & lock untouched, & the config's comments & formatting are kept, see
 doup-config's `save()`.
 
+## Removing plugins
+
+`remove::remove` is what `doup remove` runs: it removes ecosystem plugins from the repo config, then locks it with
+`lock::lock`, which drops them from `doup.lock`. Plugins are named like `add`'s, a package name or an official one's
+short name, but without a version, as every package entry of that name (by `DoupRepoPlugin::name`) is removed whatever
+its version. Plugins that aren't present are reported & skipped. Wasm module entries are never removed, even when their
+name matches, & module paths, platform plugins & removing the last ecosystem plugin are rejected. Every plugin is
+checked before anything is written & the config's comments & formatting are kept.
+
 ## Plugins & testing
 
 The plugins are used through the `plugins::Platform`, `plugins::Ecosystem` & `plugins::PluginLoader` traits.

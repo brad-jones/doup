@@ -27,11 +27,15 @@ pub mod content;
 mod error;
 pub mod fingerprint;
 pub mod lock;
+mod plugin_name;
 pub mod plugins;
 pub mod reconcile;
 mod release_notes;
+pub mod remove;
 mod repo;
 mod report;
+#[cfg(test)]
+mod test_support;
 mod updater;
 
 pub use error::{ActionError, DependencyError, RepoError};
