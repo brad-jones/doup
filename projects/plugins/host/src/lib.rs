@@ -46,6 +46,7 @@
 //!   the bot config's) decide where they may go, placeholders are swapped for the secrets they stand for & the response cache is used.
 //!   Ecosystem plugins only get it for the calls that need it, while every platform plugin call (including pooled
 //!   sessions) has it, as talking to the platform is its job. A plugin with `network: false` never gets it.
+//!   `HttpPolicy::Direct` sends requests straight out, with no rules, secrets or cache, for when the bot config disables the proxy.
 //!
 //! - **Containers**: the `run` function of `doup:plugin/host-api` lets a guest run a short lived container
 //!   of any image, with its `/workspace`, a scratch `/container-init` dir & a shared `/container-cache` dir
@@ -57,7 +58,7 @@
 //!   usual `DOCKER_HOST` etc. environment variables. A container never reaches the network directly: it gets a
 //!   sidecar proxy of its own, on an internal network only the two of them are on, enforcing the same rules &
 //!   secrets as the plugin's own requests (`ContainerNetwork::Proxied`, needs Docker Engine 28 or newer), or no
-//!   network at all.
+//!   network at all (or, with the proxy disabled, `ContainerNetwork::Direct`).
 //!
 //! - **Host API**: the `doup:plugin/host-api` imports, which are provided to every plugin.
 //!

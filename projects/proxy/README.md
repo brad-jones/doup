@@ -29,7 +29,9 @@ Inspired by [Dependabot's proxy](https://github.com/dependabot/proxy), itself bu
   route anywhere. It intercepts HTTPS with a throwaway CA, so the requests within are treated exactly like the in
   process ones.
 
-Both get the same `spec::SessionSpec` for a plugin, so it sees the same placeholders, rules & cache either way.
+Both get the same `spec::SessionSpec` for a plugin, so it sees the same placeholders, rules & cache either way. A bot
+admin may turn the proxy off with `proxy.disabled: true` in the bot config, then neither exists: plugins reach the
+network directly & get the real secrets.
 
 `Session::send`, a port of `forward()` in doup-bun's TypeScript proxy, handles every request:
 

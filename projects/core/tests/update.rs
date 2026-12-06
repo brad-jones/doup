@@ -609,6 +609,7 @@ macro_rules! update_tests {
         secrets: [("github_token".to_string(), secret)].into(),
         allow: vec!["*.example.com".into()],
         deny: vec!["169.254.169.254".into()],
+        proxy_disabled: false,
       };
       let report = updater(vec![remote.bot_repo()], &plugins).resolve_context(context).run().await;
       assert_success(&report);
@@ -619,8 +620,8 @@ macro_rules! update_tests {
         let token = plugin.plugin.with.as_ref().unwrap()["token"].as_str().unwrap();
         assert!(token.starts_with("doup_") && token != "ghp_real", "{token}");
         assert_eq!(plugin.secrets[0].source, SecretSource::Value("ghp_real".into()));
-        assert_eq!(plugin.network.as_ref().unwrap().deny, ["169.254.169.254"]);
-        assert_eq!(plugin.network.as_ref().unwrap().bot_allow, ["*.example.com"]);
+        assert_eq!(plugin.network.proxied().unwrap().deny, ["169.254.169.254"]);
+        assert_eq!(plugin.network.proxied().unwrap().bot_allow, ["*.example.com"]);
       }
       // Every plugin gets placeholders of its own.
       assert_ne!(placeholders[0], placeholders[1]);

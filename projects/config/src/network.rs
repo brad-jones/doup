@@ -39,6 +39,10 @@ pub struct BotNetwork {
 /// The proxy every plugin reaches the network through.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyConfig {
+  /// Turns the proxy off completely: plugins get the real values of secrets & none of the network rules are enforced.
+  #[serde(default, skip_serializing_if = "is_default", deserialize_with = "bool_like")]
+  pub disabled: bool,
+
   /// The response cache shared by every plugin, on by default.
   #[serde(default, skip_serializing_if = "is_default")]
   pub cache: ProxyCache,
@@ -189,6 +193,10 @@ impl<'de> Deserialize<'de> for BoolLike {
   }
 }
 
+fn bool_like<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+  Ok(BoolLike::deserialize(deserializer)?.0)
+}
+
 fn optional_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
   Ok(Some(BoolLike::deserialize(deserializer)?.0))
 }
@@ -258,6 +266,18 @@ mod tests {
     assert_eq!(limited.options().unwrap().max_size, 2048);
     assert_eq!(limited.options().unwrap().max_entry_size, CacheOptions::default().max_entry_size);
     assert!(serde_json::from_value::<ProxyCache>(json!({ "max_size": 0 })).is_err());
+  }
+
+  #[test]
+  fn the_proxy_is_enabled_unless_disabled() {
+    let parse = |value| serde_json::from_value::<ProxyConfig>(value).unwrap();
+    assert!(!parse(json!({})).disabled);
+    assert!(parse(json!({ "disabled": true })).disabled);
+    assert!(parse(json!({ "disabled": "true" })).disabled);
+    assert!(!parse(json!({ "disabled": "false" })).disabled);
+    assert!(serde_json::from_value::<ProxyConfig>(json!({ "disabled": "yes" })).is_err());
+    assert_eq!(serde_json::to_value(parse(json!({ "disabled": "true" }))).unwrap(), json!({ "disabled": true }));
+    assert_eq!(serde_json::to_value(parse(json!({ "disabled": false }))).unwrap(), json!({}));
   }
 
   #[test]

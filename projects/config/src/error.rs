@@ -105,6 +105,11 @@ pub enum ConfigError {
   #[error("plugin '{plugin}' references secrets, so it needs network access, but its `network` is false")]
   SecretsNeedNetwork { plugin: String },
 
+  #[error(
+    "plugin '{plugin}' references secret '{name}', which is minted by doup's proxy with OIDC, but the proxy is disabled"
+  )]
+  OidcNeedsProxy { name: String, plugin: String },
+
   /// `pointer` is the JSON pointer of the rule, eg: `/network/deny/0`.
   #[error("invalid network rule in the config at '{pointer}'")]
   InvalidNetworkRule { pointer: String, source: doup_proxy::rules::RuleError },

@@ -302,6 +302,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "disabled": {
+          "description": "Turns the proxy off completely. Plugins then get the real values of the secrets they reference (not placeholders), `network.allow`, `network.deny`, every secret's `hosts` & a plugin's own `network` rules are not enforced, nothing is cached, & the containers plugins run reach the network directly. OIDC secrets can't be minted without the proxy, so a plugin that references one fails. A plugin's `network: false` is still honoured. Only do this when every plugin is trusted. `cache` & `image` are ignored.",
+          "$ref": "#/$defs/boolean",
+          "default": false
+        },
         "cache": {
           "description": "The response cache shared by every plugin & every run of doup, kept in `$DOUP_CACHE_DIR/proxy` (by default `~/.cache/doup/proxy` or the OS's equivalent). `false` turns it off, `doup cache clear` empties it.",
           "oneOf": [

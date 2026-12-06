@@ -1,15 +1,17 @@
-//! How plugins reach the network: only ever through doup's proxy, see [`doup_proxy`].
+//! How plugins reach the network: through doup's proxy, see [`doup_proxy`], unless the bot config disables it.
 //!
 //! - A plugin's own `wasi:http` requests go through an in process [`Session`].
 //! - The containers it runs reach the network only through a sidecar proxy, run beside each of them on a network of
 //!   their own, see [doup-proxy's README](https://github.com/brad-jones/doup/tree/master/projects/proxy#the-sidecar).
 //!
 //! Both get the same [`SessionSpec`], so the plugin sees the same placeholders, rules & cache either way. The secrets
-//! a plugin's config references are only ever known to the proxy.
+//! a plugin's config references are only ever known to the proxy. With the proxy disabled
+//! ([`NetworkAccess::Direct`]) there's neither: requests & containers reach the network directly & plugins have the
+//! real secrets.
 
 use crate::error::PluginError;
 use crate::host::{ContainerNetwork, HttpPolicy, Sidecar};
-use doup_config::resolve::ResolvedPlugin;
+use doup_config::resolve::{NetworkAccess, ResolvedPlugin};
 use doup_proxy::cache::{self, ResponseCache};
 use doup_proxy::fetch::{DirectFetch, Fetch};
 use doup_proxy::oidc::{GithubActions, IdTokenSource};
@@ -107,7 +109,11 @@ impl PluginNetwork {
   ///
   /// [`PluginError::Network`] when a rule or secret is invalid.
   pub fn new(name: &str, plugin: &ResolvedPlugin, settings: &ProxySettings) -> Result<Self, PluginError> {
-    let Some(network) = &plugin.network else { return Ok(Self::none()) };
+    let network = match &plugin.network {
+      NetworkAccess::None => return Ok(Self::none()),
+      NetworkAccess::Direct => return Ok(Self { http: HttpPolicy::Direct, containers: ContainerNetwork::Direct }),
+      NetworkAccess::Proxied(network) => network,
+    };
     let spec = SessionSpec {
       id: format!(
         "{name}-{}",

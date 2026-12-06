@@ -15,12 +15,17 @@ pub enum HttpPolicy {
   /// Requests are sent through doup's proxy, see [`crate::network`]. Its rules decide where they may go, it swaps the
   /// placeholders of secrets for the real values & answers from the shared response cache.
   Proxied(Arc<Session>),
+
+  /// Requests are sent straight to their destination: no rules, no secret swapping, no cache. Only for when the bot
+  /// config has disabled the proxy.
+  Direct,
 }
 
 impl fmt::Debug for HttpPolicy {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Denied => f.write_str("Denied"),
+      Self::Direct => f.write_str("Direct"),
       Self::Proxied(session) => f.debug_tuple("Proxied").field(&session.id()).finish(),
     }
   }
@@ -29,7 +34,7 @@ impl fmt::Debug for HttpPolicy {
 impl PartialEq for HttpPolicy {
   fn eq(&self, other: &Self) -> bool {
     match (self, other) {
-      (Self::Denied, Self::Denied) => true,
+      (Self::Denied, Self::Denied) | (Self::Direct, Self::Direct) => true,
       (Self::Proxied(a), Self::Proxied(b)) => Arc::ptr_eq(a, b),
       _ => false,
     }
@@ -54,8 +59,14 @@ impl WasiHttpHooks for HttpHooks {
   > {
     let http_policy = self.http_policy.clone();
     Box::new(async move {
-      let HttpPolicy::Proxied(session) = http_policy else {
-        return Err(HttpError::HttpRequestDenied);
+      let session = match http_policy {
+        HttpPolicy::Denied => return Err(HttpError::HttpRequestDenied),
+        HttpPolicy::Direct => {
+          install_crypto_provider();
+          let (response, io) = wasmtime_wasi_http::default_send_request(request, options).await?;
+          return Ok((response.map(|body| body.boxed_unsync()), Box::new(io) as Box<_>));
+        }
+        HttpPolicy::Proxied(session) => session,
       };
       install_crypto_provider();
       let target = Target::from_uri(request.uri()).ok_or(HttpError::HttpRequestUriInvalid)?;
@@ -174,6 +185,15 @@ mod tests {
   async fn requests_are_denied_without_a_proxy() {
     let err = send(HttpPolicy::Denied, "https://example.com/").await.unwrap_err();
     assert!(matches!(err, HttpError::HttpRequestDenied), "{err:?}");
+  }
+
+  #[tokio::test]
+  async fn direct_requests_get_no_rules_and_no_secrets() {
+    let port = echo().await;
+    // A loopback address, which the proxy would refuse.
+    let response = send(HttpPolicy::Direct, &format!("http://127.0.0.1:{port}/")).await.unwrap();
+    assert_eq!(response.status(), http::StatusCode::OK);
+    assert_eq!(text(response).await, format!("Bearer {PLACEHOLDER}"));
   }
 
   #[tokio::test]

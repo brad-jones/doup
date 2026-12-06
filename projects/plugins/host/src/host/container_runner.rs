@@ -4,7 +4,8 @@
 //! wrapper around the Docker API that suits our "start, wait for exit, collect output, remove"
 //! lifecycle. The usual `DOCKER_HOST` etc. environment variables are honoured.
 //!
-//! A container never reaches the network directly. With [`ContainerNetwork::Proxied`] a [`SidecarProxy`] is started
+//! A container never reaches the network directly, unless the bot config has disabled the proxy (see
+//! [`ContainerNetwork::Direct`]). With [`ContainerNetwork::Proxied`] a [`SidecarProxy`] is started
 //! first, on a new internal network that only the container & the proxy are on, & the container reaches everything
 //! through it, see [`crate::network`]. Otherwise the container has no network at all.
 
@@ -124,6 +125,10 @@ pub enum ContainerNetwork {
 
   /// Only through a sidecar proxy, see [`Sidecar`].
   Proxied(Arc<Sidecar>),
+
+  /// Straight onto Docker's default network, with no proxy: no rules are enforced. Only for when the bot config has
+  /// disabled the proxy.
+  Direct,
 }
 
 /// The sidecar proxy run beside every container, see [`crate::network`].
@@ -196,7 +201,7 @@ pub async fn run(policy: &ContainerPolicy, request: RunRequest) -> Result<RunOut
   }
 
   let proxy = match network {
-    ContainerNetwork::None => None,
+    ContainerNetwork::None | ContainerNetwork::Direct => None,
     ContainerNetwork::Proxied(sidecar) => Some(
       SidecarProxy::start(sidecar)
         .await
@@ -204,7 +209,9 @@ pub async fn run(policy: &ContainerPolicy, request: RunRequest) -> Result<RunOut
     ),
   };
   let output = async {
-    let container = start(plugin, mounts, &request, proxy.as_ref()).await.map_err(runtime_error(&request, "run"))?;
+    let direct = matches!(network, ContainerNetwork::Direct);
+    let container =
+      start(plugin, mounts, &request, proxy.as_ref(), direct).await.map_err(runtime_error(&request, "run"))?;
     let output = collect(&container, &request).await;
     if let Err(err) = container.rm().await {
       warn!(image = %request.image, error = &err as &dyn std::error::Error, "failed to remove a container");
@@ -224,6 +231,7 @@ async fn start(
   mounts: &ContainerMounts,
   request: &RunRequest,
   proxy: Option<&SidecarProxy>,
+  direct: bool,
 ) -> testcontainers::core::error::Result<ContainerAsync<GenericImage>> {
   let (name, tag) = split_image(&request.image);
   let mut image = GenericImage::new(name, tag).with_wait_for(WaitFor::exit(ExitWaitStrategy::new()));
@@ -254,6 +262,7 @@ async fn start(
         Mount::bind_mount(path_str(proxy.ca_file.path()), CA_CERT_PATH).with_access_mode(AccessMode::ReadOnly),
       )
     }
+    None if direct => container,
     None => container.with_network("none"),
   };
   if let Some(user) = workspace_owner(&mounts.workspace) {

@@ -119,6 +119,7 @@ network: # optional
   ] # no plugin may reach anything else, on top of its own `network.allow`
   deny: [169.254.169.254] # no plugin may ever reach these, added to every plugin's `network.deny`
 proxy: # optional
+  disabled: false # `true` turns the proxy off: plugins get the real secrets & no network rule is enforced
   cache: { max_size: 1073741824, max_entry_size: 104857600 } # the defaults, or `false` to turn it off
   image: ghcr.io/brad-jones/doup/proxy:1.2.3 # defaults to the proxy image of this doup's version
 repos:
@@ -170,6 +171,8 @@ repos:
   `ConfigError::InvalidNetworkRule`.
 - `proxy.cache` (a `ProxyCache`) is the response cache shared by every plugin & every run, in `$DOUP_CACHE_DIR/proxy`.
   It takes `true`/`false` (or `"true"`/`"false"` from the env) or its limits in bytes.
+- `proxy.disabled` (default `false`, `DOUP_BOT_PROXY__DISABLED=true` from the env) turns the proxy off, see
+  [disabling the proxy](#disabling-the-proxy). `proxy.cache` & `proxy.image` are then ignored.
 
 ## The repo config
 
@@ -230,6 +233,20 @@ what's needed to run it behind the proxy:
 - Its network defaults to every public destination with the cache on. The bot config's `network.deny` is always added to
   its `deny`, & the bot config's `network.allow` (when not empty) is a ceiling its own `allow` can't widen: a
   destination must match both.
+
+#### Disabling the proxy
+
+A bot admin who trusts every plugin can set `proxy.disabled: true`, which makes `ResolveContext::proxy_disabled` true &
+`resolve_plugin` give a plugin `NetworkAccess::Direct` rather than `NetworkAccess::Proxied`:
+
+- Each `${secret:NAME}` is replaced by the secret's real value, so the plugin sees it & the secret's `hosts` aren't
+  enforced. There are no placeholders & `ResolvedPlugin::secrets` is empty.
+- `network.allow`, `network.deny` & a plugin's own `network` rules are not enforced, nothing is cached & the containers
+  a plugin runs reach the network directly (so Docker Engine 28 isn't needed).
+- A secret minted with OIDC fails with `ConfigError::OidcNeedsProxy`, as only the proxy can mint it.
+- A plugin's `network: false` still means no network at all.
+
+doup logs a warning when it starts with the proxy disabled.
 
 Secret references are never resolved by loading the config: both views keep them as written, so
 [fingerprints](../core/src/fingerprint.rs), which hash the literal view, never change when a secret is rotated. The

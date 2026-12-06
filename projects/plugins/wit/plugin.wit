@@ -132,6 +132,7 @@ interface host-api {
   /// `NO_PROXY` point at it, & the proxy intercepts HTTPS with its own CA, mounted at `/etc/doup/ca.pem`, which
   /// `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` & `REQUESTS_CA_BUNDLE` point at. These
   /// can't be overridden by `env`. Point any tool with a setting of its own at the CA too, eg: `CARGO_HTTP_CAINFO`.
+  /// None of this applies when the bot admin disabled the proxy: the container then reaches the network directly.
   ///
   /// Returns an error if containers are not permitted for the current call, the request is invalid,
   /// the container runtime is unavailable, the image can't be pulled, or the command exits with a

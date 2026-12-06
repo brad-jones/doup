@@ -715,6 +715,7 @@ repos:
       ("DOUP_BOT_SECRETS__NPM__VALUE", "npm_x"),
       ("DOUP_BOT_SECRETS__NPM__HOSTS__0", "registry.npmjs.org"),
       ("DOUP_BOT_PROXY__CACHE", "false"),
+      ("DOUP_BOT_PROXY__DISABLED", "true"),
     ]);
     let loaded = load_with_env::<DoupBotConfigFile>(Some(dir.path()), env, Vars::new(&vars)).unwrap();
 
@@ -725,6 +726,7 @@ repos:
     assert_eq!(merged.network.allow, ["*.github.com"]);
     assert_eq!(merged.network.deny, ["169.254.169.254"]);
     assert_eq!(merged.proxy.cache, ProxyCache::Off);
+    assert!(merged.proxy.disabled);
     // The file keeps its env refs, so saving it never writes a secret.
     let file = loaded.file.unwrap();
     assert_eq!(file.secrets["github_token"].source, SecretSource::Value("${env:TOKEN}".into()));

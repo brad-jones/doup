@@ -90,6 +90,10 @@ Plugins run containers (eg: `cargo update`) with Docker, through a proxy of thei
 newer. Responses are cached in `$DOUP_CACHE_DIR/proxy`, cache it between runs (eg: with `actions/cache`) to speed them
 up, or empty it with `doup cache clear`.
 
+To turn the proxy off completely, set `DOUP_BOT_PROXY__DISABLED=true` (`proxy.disabled` in a bot config). Plugins then
+get the real secrets, none of the network allow/deny rules are enforced & containers need no sidecar, so only do so when
+you trust every plugin & repo config.
+
 ## Logging
 
 Logs are written to stderr. Each level has a purpose:

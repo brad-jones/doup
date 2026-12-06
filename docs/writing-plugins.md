@@ -157,6 +157,9 @@ in your errors. The containers a plugin runs with `host-api.run` reach the netwo
 rules & placeholders; point any tool with its own CA setting at `/etc/doup/ca.pem` (eg: `CARGO_HTTP_CAINFO`), see the
 docs of `run` in the WIT & [doup-proxy](../projects/proxy/README.md).
 
+If the bot admin disables the proxy (`proxy.disabled`), none of this applies: a secret is its real value, no rules are
+enforced & containers have direct network access, so don't rely on the proxy for a plugin's safety.
+
 ## 4. Build
 
 ```sh

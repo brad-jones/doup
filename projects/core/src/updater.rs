@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
-use tracing::{Instrument, info, info_span};
+use tracing::{Instrument, info, info_span, warn};
 
 /// Updates the dependencies of a list of repos, opening, updating & closing pull requests as needed.
 ///
@@ -92,6 +92,9 @@ impl Updater<WasmPlugins> {
       GitBackendKind::Grit => Git::new(Grit),
     };
     let proxy = ProxySettings::new(config.proxy.image.clone(), config.proxy.cache.options());
+    if config.proxy.disabled {
+      warn!("the proxy is disabled: plugins get the real secrets & no network rules are enforced");
+    }
     Self::new(git, config.repos.clone())
       .concurrency(config.concurrency)
       .repo_env(config.repo_env.clone())
