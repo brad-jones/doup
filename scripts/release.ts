@@ -71,11 +71,13 @@ export async function release(token: string, registry: string, version: string, 
   console.log(`mkdir -p ./release`);
   await $`mkdir -p ./release`;
 
-  for await (const src of new Glob(path.join(import.meta.dir, "../artifacts/*/doup")).scan()) {
+  for await (const src of new Glob(path.join(import.meta.dir, "../artifacts/*/{doup,doup.exe}")).scan()) {
     const parts = src.split("/");
     const triple = parts[parts.length - 2];
-    console.log(`mv ${src} ./release/doup_${triple}`);
-    await $`mv ${src} ./release/doup_${triple}`;
+    // Windows builds keep their .exe, `doup self-update` looks for `doup_<triple>[.exe].gz`.
+    const ext = src.endsWith(".exe") ? ".exe" : "";
+    console.log(`mv ${src} ./release/doup_${triple}${ext}`);
+    await $`mv ${src} ./release/doup_${triple}${ext}`;
   }
 
   console.log(`gzip ./release/*`);

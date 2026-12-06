@@ -114,7 +114,8 @@ export async function formatArtifacts(repo: string, runId: string, version: stri
           });
           break;
         }
-        binaries.push({ name: `doup_${artifact.name}.gz`, location: "Github Release", artifact: link(artifact) });
+        const ext = artifact.name.includes("-windows-") ? ".exe" : "";
+        binaries.push({ name: `doup_${artifact.name}${ext}.gz`, location: "Github Release", artifact: link(artifact) });
     }
   }
 
