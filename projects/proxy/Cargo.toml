@@ -1,6 +1,6 @@
 [package]
 name = "doup-proxy"
-version = "0.1.7"
+version = "0.2.0"
 edition = "2024"
 description = "The proxy every doup plugin reaches the network through: allow/deny rules, secret placeholders, OIDC & a shared response cache."
 
