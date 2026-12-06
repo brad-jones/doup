@@ -64,7 +64,7 @@ tokio = { version = "1.54.1", optional = true, features = ["fs", "io-util", "mac
 tokio-rustls = { version = "0.26.6", optional = true, default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { version = "0.7.20", optional = true, features = ["io"] }
 tracing = { version = "0.1.44", optional = true }
-url = { version = "2.5.8", optional = true }
+url = { version = "2.5.9", optional = true }
 webpki-roots = { version = "1.0.12", optional = true }
 
 [dev-dependencies]
