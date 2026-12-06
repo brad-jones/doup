@@ -1,7 +1,7 @@
 //! A minimal HTTP client for the proxy's own requests, eg: to exchange an OIDC token. These aren't a plugin's
 //! requests, so no policy applies to them.
 
-use crate::policy::{Resolver, system_resolver};
+use crate::policy::{DNS_CACHE_TTL, Resolver, caching_resolver, system_resolver};
 use crate::upstream::{Target, Timeouts, Upstream, UpstreamError};
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
@@ -42,7 +42,7 @@ pub struct DirectFetch {
 
 impl Default for DirectFetch {
   fn default() -> Self {
-    Self::new(Upstream::default(), system_resolver())
+    Self::new(Upstream::default(), caching_resolver(system_resolver(), DNS_CACHE_TTL))
   }
 }
 

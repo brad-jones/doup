@@ -1,23 +1,39 @@
 //! Sends a request on to where it's going, connecting to exactly the IP address the policy allowed.
+//!
+//! Connections are kept & reused, per destination (the target & the IP address), as a new one costs a TCP & a TLS
+//! handshake, often more than the request itself. HTTP/2 is used where the server offers it, so requests made at once
+//! share one connection rather than each needing their own.
 
 use bytes::Bytes;
+use http::header::HOST;
 use http::{Request, Response, Uri};
 use http_body::{Body, Frame, SizeHint};
-use hyper_util::rt::TokioIo;
+use http_body_util::BodyExt;
+use http_body_util::combinators::UnsyncBoxBody;
+use hyper::client::conn::{http1, http2};
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::ClientConfig;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, Sleep};
 use tokio_rustls::TlsConnector;
+
+/// How long a connection may sit idle before it's no longer reused. Servers close idle connections too, usually after
+/// a minute or more.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most idle HTTP/1 connections kept per destination.
+const MAX_IDLE: usize = 32;
 
 /// Any error, boxed.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -131,10 +147,12 @@ pub enum UpstreamError {
   Http(#[source] hyper::Error),
 }
 
-/// Sends requests on, trusting the bundled Mozilla roots (plus any given to [`Self::with_roots`]).
+/// Sends requests on, trusting the bundled Mozilla roots (plus any given to [`Self::with_roots`]). Cheap to clone,
+/// clones share their connections.
 #[derive(Clone)]
 pub struct Upstream {
   tls: TlsConnector,
+  pool: Arc<Pool>,
 }
 
 impl fmt::Debug for Upstream {
@@ -163,15 +181,17 @@ impl Upstream {
         roots.add(cert)?;
       }
     }
-    let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+    let mut config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
       .with_safe_default_protocol_versions()?
       .with_root_certificates(roots)
       .with_no_client_auth();
-    Ok(Self { tls: TlsConnector::from(Arc::new(config)) })
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(Self { tls: TlsConnector::from(Arc::new(config)), pool: Arc::default() })
   }
 
-  /// Sends `request` to `target`, connecting to `ip`. The request's URI is sent in origin-form, so it must already
-  /// have a `Host` header. The response's body times out after `timeouts.between_bytes` without data.
+  /// Sends `request` to `target`, connecting to `ip`, on a connection that's reused when there's one. Only the path &
+  /// query of the request's URI are used, its `Host` header (which it must have) is the authority. The response's body
+  /// times out after `timeouts.between_bytes` without data.
   ///
   /// # Errors
   ///
@@ -180,49 +200,232 @@ impl Upstream {
     &self,
     target: &Target,
     ip: IpAddr,
-    mut request: Request<B>,
+    request: Request<B>,
     timeouts: Timeouts,
   ) -> Result<Response<UpstreamBody>, UpstreamError>
   where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
   {
-    let connect = async {
-      let tcp = TcpStream::connect((ip, target.port)).await.map_err(UpstreamError::Connect)?;
-      let _ = tcp.set_nodelay(true);
-      let io: Box<dyn Io> = match target.scheme {
-        Scheme::Http => Box::new(tcp),
-        Scheme::Https => {
-          let name = match target.host.parse::<IpAddr>() {
-            Ok(ip) => ServerName::from(ip),
-            Err(_) => {
-              ServerName::try_from(target.host.clone()).map_err(|_| UpstreamError::ServerName(target.host.clone()))?
-            }
-          };
-          Box::new(self.tls.connect(name, tcp).await.map_err(UpstreamError::Tls)?)
-        }
-      };
-      hyper::client::conn::http1::handshake(TokioIo::new(io)).await.map_err(UpstreamError::Http)
+    let key = Key { target: target.clone(), ip };
+    let path = request.uri().path_and_query().map_or("/", |path| path.as_str()).to_string();
+    let mut request = request.map(|body| body.map_err(Into::into).boxed_unsync());
+    loop {
+      let (sender, reused) = self.sender(&key, timeouts.connect).await?;
+      match self.dispatch(&key, sender, &path, request, timeouts.first_byte).await {
+        Ok(response) => return Ok(response.map(|body| UpstreamBody::new(body, timeouts.between_bytes))),
+        // A reused connection may have been closed by the server while it sat idle, the request was never sent so
+        // it's safe to send it again. Each attempt takes another connection out of the pool, until a new one is made.
+        Err(Dispatch::Unsent(unsent, _)) if reused => request = *unsent,
+        Err(Dispatch::Unsent(_, err)) => return Err(UpstreamError::Http(err)),
+        Err(Dispatch::Failed(err)) => return Err(err),
+      }
+    }
+  }
+
+  /// A connection to `key`, from the pool when there's one (`true`), else a new one.
+  async fn sender(&self, key: &Key, connect_timeout: Duration) -> Result<(Sender, bool), UpstreamError> {
+    if let Some(sender) = self.pool.checkout(key) {
+      return Ok((sender, true));
+    }
+    let guard = match self.pool.connect_lock(key) {
+      Some(lock) => Some(lock.lock_owned().await),
+      None => None,
     };
-    let (mut sender, connection) =
-      tokio::time::timeout(timeouts.connect, connect).await.map_err(|_| UpstreamError::ConnectTimeout)??;
-    // Drives the connection until the response's body has been read.
+    if guard.is_some()
+      && let Some(sender) = self.pool.checkout(key)
+    {
+      return Ok((sender, true));
+    }
+    // Connections to a server that turned out to only speak HTTP/1 are made in parallel.
+    let guard = guard.filter(|_| !self.pool.is_http1(key));
+    let sender =
+      tokio::time::timeout(connect_timeout, self.connect(key)).await.map_err(|_| UpstreamError::ConnectTimeout)??;
+    self.pool.connected(key, &sender);
+    drop(guard);
+    Ok((sender, false))
+  }
+
+  async fn connect(&self, key: &Key) -> Result<Sender, UpstreamError> {
+    let tcp = TcpStream::connect((key.ip, key.target.port)).await.map_err(UpstreamError::Connect)?;
+    let _ = tcp.set_nodelay(true);
+    if key.target.scheme == Scheme::Http {
+      return http1_handshake(tcp).await;
+    }
+    let host = &key.target.host;
+    let name = match host.parse::<IpAddr>() {
+      Ok(ip) => ServerName::from(ip),
+      Err(_) => ServerName::try_from(host.clone()).map_err(|_| UpstreamError::ServerName(host.clone()))?,
+    };
+    let tls = self.tls.connect(name, tcp).await.map_err(UpstreamError::Tls)?;
+    if tls.get_ref().1.alpn_protocol() != Some(b"h2") {
+      return http1_handshake(tls).await;
+    }
+    let (sender, connection) =
+      http2::handshake(TokioExecutor::new(), TokioIo::new(tls)).await.map_err(UpstreamError::Http)?;
     tokio::spawn(async move {
       let _ = connection.await;
     });
-
-    let path = request.uri().path_and_query().map_or("/", |path| path.as_str()).to_string();
-    *request.uri_mut() = path.parse().unwrap_or_else(|_| Uri::from_static("/"));
-    let response = tokio::time::timeout(timeouts.first_byte, sender.send_request(request))
-      .await
-      .map_err(|_| UpstreamError::ResponseTimeout)?
-      .map_err(UpstreamError::Http)?;
-    Ok(response.map(|body| UpstreamBody::new(body, timeouts.between_bytes)))
+    Ok(Sender::Http2(sender))
   }
+
+  /// Sends `request` on `sender`. An HTTP/1 connection goes back to the pool once its response has been read.
+  async fn dispatch(
+    &self,
+    key: &Key,
+    sender: Sender,
+    path: &str,
+    mut request: Request<PoolBody>,
+    first_byte: Duration,
+  ) -> Result<Response<hyper::body::Incoming>, Dispatch> {
+    let timed_out = |_| Dispatch::Failed(UpstreamError::ResponseTimeout);
+    let sent = match sender {
+      Sender::Http1(mut sender) => {
+        *request.uri_mut() = path.parse().unwrap_or_else(|_| Uri::from_static("/"));
+        let sent = tokio::time::timeout(first_byte, sender.try_send_request(request)).await.map_err(timed_out)?;
+        if sent.is_ok() {
+          let (pool, key) = (self.pool.clone(), key.clone());
+          tokio::spawn(async move {
+            if sender.ready().await.is_ok() {
+              pool.idle(key, sender);
+            }
+          });
+        }
+        sent
+      }
+      Sender::Http2(mut sender) => {
+        // HTTP/2 has `:authority` rather than `Host`.
+        *request.uri_mut() = key.target.url(path).parse().unwrap_or_else(|_| Uri::from_static("/"));
+        request.headers_mut().remove(HOST);
+        tokio::time::timeout(first_byte, sender.try_send_request(request)).await.map_err(timed_out)?
+      }
+    };
+    sent.map_err(|mut err| match err.take_message() {
+      Some(mut unsent) => {
+        // Put back what was taken off for HTTP/2, in case it's sent again on an HTTP/1 connection.
+        if let Ok(host) = http::HeaderValue::from_str(&key.target.authority()) {
+          unsent.headers_mut().entry(HOST).or_insert(host);
+        }
+        Dispatch::Unsent(Box::new(unsent), err.into_error())
+      }
+      None => Dispatch::Failed(UpstreamError::Http(err.into_error())),
+    })
+  }
+}
+
+async fn http1_handshake(io: impl Io) -> Result<Sender, UpstreamError> {
+  let (sender, connection) = http1::handshake(TokioIo::new(io)).await.map_err(UpstreamError::Http)?;
+  // Drives the connection for as long as there's a sender for it.
+  tokio::spawn(async move {
+    let _ = connection.await;
+  });
+  Ok(Sender::Http1(sender))
 }
 
 trait Io: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Io for T {}
+
+type PoolBody = UnsyncBoxBody<Bytes, BoxError>;
+
+/// Why [`Upstream::dispatch`] has no response.
+enum Dispatch {
+  /// The request was never sent, eg: the connection had closed.
+  Unsent(Box<Request<PoolBody>>, hyper::Error),
+  Failed(UpstreamError),
+}
+
+/// Where a connection goes: the IP address as well as the target, as the policy may pick another one next time.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+  target: Target,
+  ip: IpAddr,
+}
+
+enum Sender {
+  Http1(http1::SendRequest<PoolBody>),
+  Http2(http2::SendRequest<PoolBody>),
+}
+
+/// The connections that can be reused.
+#[derive(Default)]
+struct Pool {
+  slots: Mutex<HashMap<Key, Slot>>,
+}
+
+#[derive(Default)]
+struct Slot {
+  /// Idle HTTP/1 connections, with when each became idle.
+  http1: Vec<(http1::SendRequest<PoolBody>, Instant)>,
+  /// The HTTP/2 connection, shared by every request.
+  http2: Option<http2::SendRequest<PoolBody>>,
+  /// Whether the server speaks HTTP/2, `None` until a connection has been made.
+  is_http2: Option<bool>,
+  /// Held while connecting to a server that may speak HTTP/2, so that requests made at once share one connection.
+  connecting: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Pool {
+  fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Slot>> {
+    self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  /// A connection that's ready for a request, if there's one.
+  fn checkout(&self, key: &Key) -> Option<Sender> {
+    let mut slots = self.slots();
+    let slot = slots.get_mut(key)?;
+    if let Some(sender) = &slot.http2 {
+      if !sender.is_closed() {
+        return Some(Sender::Http2(sender.clone()));
+      }
+      slot.http2 = None;
+    }
+    while let Some((sender, since)) = slot.http1.pop() {
+      if since.elapsed() < IDLE_TIMEOUT && sender.is_ready() {
+        return Some(Sender::Http1(sender));
+      }
+    }
+    None
+  }
+
+  /// The lock to hold while connecting to `key`, `None` when its server is known to only speak HTTP/1.
+  fn connect_lock(&self, key: &Key) -> Option<Arc<tokio::sync::Mutex<()>>> {
+    if key.target.scheme == Scheme::Http {
+      return None;
+    }
+    let mut slots = self.slots();
+    let slot = slots.entry(key.clone()).or_default();
+    (slot.is_http2 != Some(false)).then(|| slot.connecting.clone())
+  }
+
+  fn is_http1(&self, key: &Key) -> bool {
+    key.target.scheme == Scheme::Http || self.slots().get(key).is_some_and(|slot| slot.is_http2 == Some(false))
+  }
+
+  /// Remembers which protocol `key` speaks & shares an HTTP/2 connection.
+  fn connected(&self, key: &Key, sender: &Sender) {
+    let mut slots = self.slots();
+    let slot = slots.entry(key.clone()).or_default();
+    match sender {
+      Sender::Http1(_) => slot.is_http2 = Some(false),
+      Sender::Http2(sender) => {
+        slot.is_http2 = Some(true);
+        slot.http2 = Some(sender.clone());
+      }
+    }
+  }
+
+  /// Puts back an HTTP/1 connection that's done with its request, closing those that have been idle too long.
+  fn idle(&self, key: Key, sender: http1::SendRequest<PoolBody>) {
+    let mut slots = self.slots();
+    for slot in slots.values_mut() {
+      slot.http1.retain(|(sender, since)| since.elapsed() < IDLE_TIMEOUT && !sender.is_closed());
+    }
+    let slot = slots.entry(key).or_default();
+    if slot.http1.len() < MAX_IDLE {
+      slot.http1.push((sender, Instant::now()));
+    }
+  }
+}
 
 /// Why the body of a response failed part way.
 #[derive(Debug, thiserror::Error)]

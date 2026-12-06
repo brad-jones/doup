@@ -9,10 +9,10 @@ use crate::rules::normalize_host;
 use crate::session::{ProxyBody, Session, error_response};
 use crate::upstream::{Scheme, Target, Timeouts};
 use http::header::HOST;
-use http::{Method, Request, Response, StatusCode};
+use http::{Method, Request, Response, StatusCode, Version};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::convert::Infallible;
 use std::io;
 use std::sync::Arc;
@@ -82,25 +82,38 @@ fn connect(request: Request<Incoming>, session: Arc<Session>, ca: Arc<CertAuthor
   tokio::spawn(async move {
     let Ok(upgraded) = hyper::upgrade::on(request).await else { return };
     let Ok(tls) = TlsAcceptor::from(config).accept(TokioIo::new(upgraded)).await else { return };
+    // Clients that speak HTTP/2 (eg: cargo, through curl) multiplex their requests on the one tunnel.
+    let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
     let service = service_fn(move |request| {
       let (session, target) = (session.clone(), target.clone());
       async move { Ok::<_, Infallible>(inner(request, session, target).await) }
     });
-    let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(tls), service).await;
+    let io = TokioIo::new(tls);
+    let _ = if http2 {
+      hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(io, service).await
+    } else {
+      hyper::server::conn::http1::Builder::new().serve_connection(io, service).await
+    };
   });
   Response::new(ProxyBody::default())
 }
 
 /// Handles a request within an intercepted `CONNECT` tunnel to `target`.
 async fn inner(request: Request<Incoming>, session: Arc<Session>, target: Target) -> Response<ProxyBody> {
-  if let Some(host) = request.headers().get(HOST).and_then(|host| host.to_str().ok()) {
-    let host =
-      host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(h, _)| h);
-    if normalize_host(host) != target.host {
-      return error_response(StatusCode::MISDIRECTED_REQUEST, &format!("{host} is not {}", target.host));
-    }
+  // HTTP/2 requests always have their host in the URI (from `:authority`), HTTP/1 ones only in `Host`.
+  let host = match request.uri().authority() {
+    Some(authority) if request.version() == Version::HTTP_2 => Some(authority.host()),
+    Some(_) => return error_response(StatusCode::BAD_REQUEST, "expected a request in origin-form"),
+    None => request.headers().get(HOST).and_then(|host| host.to_str().ok()).map(|host| {
+      host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(h, _)| h)
+    }),
+  };
+  if let Some(host) = host
+    && normalize_host(host) != target.host
+  {
+    return error_response(StatusCode::MISDIRECTED_REQUEST, &format!("{host} is not {}", target.host));
   }
-  if request.uri().scheme().is_some() || !request.uri().path().starts_with('/') {
+  if !request.uri().path().starts_with('/') {
     return error_response(StatusCode::BAD_REQUEST, "expected a request in origin-form");
   }
   session.send(target, request, Timeouts::default()).await.unwrap_or_else(|err| err.into_response())

@@ -33,16 +33,20 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
   Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
-/// An upstream that echoes the `Authorization` it got in a header & its body, & counts its requests.
+/// An upstream that echoes the `Authorization` it got in a header & its body, & counts its requests & connections.
+/// Over TLS it speaks HTTP/2 when the client offers it.
 struct Echo {
   addr: SocketAddr,
   hits: Arc<AtomicUsize>,
+  connections: Arc<AtomicUsize>,
 }
 
 async fn echo(request: Request<Incoming>, hits: Arc<AtomicUsize>) -> Result<Response<Full<Bytes>>, Infallible> {
   hits.fetch_add(1, Ordering::SeqCst);
   let header = |name| request.headers().get(name).map(|v: &http::HeaderValue| v.to_str().unwrap().to_string());
-  let (auth, host) = (header("authorization").unwrap_or_default(), header("host").unwrap_or_default());
+  let auth = header("authorization").unwrap_or_default();
+  // HTTP/2 requests have `:authority` rather than `Host`.
+  let host = header("host").or_else(|| Some(request.uri().authority()?.to_string())).unwrap_or_default();
   let mut response = Response::new(Full::new(Bytes::from(format!("auth={auth};host={host}"))));
   response.headers_mut().insert("x-echo", auth.parse().unwrap());
   if request.uri().path() == "/cached" {
@@ -65,11 +69,12 @@ async fn echo(request: Request<Incoming>, hits: Arc<AtomicUsize>) -> Result<Resp
 async fn start_upstream(tls: Option<Arc<rustls::ServerConfig>>) -> Echo {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let addr = listener.local_addr().unwrap();
-  let hits = Arc::new(AtomicUsize::new(0));
-  let counter = hits.clone();
+  let (hits, connections) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+  let (counter, accepted) = (hits.clone(), connections.clone());
   tokio::spawn(async move {
     loop {
       let (stream, _) = listener.accept().await.unwrap();
+      accepted.fetch_add(1, Ordering::SeqCst);
       let (hits, tls) = (counter.clone(), tls.clone());
       tokio::spawn(async move {
         let service = service_fn(move |request| echo(request, hits.clone()));
@@ -77,7 +82,12 @@ async fn start_upstream(tls: Option<Arc<rustls::ServerConfig>>) -> Echo {
         match tls {
           Some(tls) => {
             let stream = tokio_rustls::TlsAcceptor::from(tls).accept(stream).await.unwrap();
-            let _ = builder.serve_connection(TokioIo::new(stream), service).await;
+            if stream.get_ref().1.alpn_protocol() == Some(b"h2") {
+              let builder = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new());
+              let _ = builder.serve_connection(TokioIo::new(stream), service).await;
+            } else {
+              let _ = builder.serve_connection(TokioIo::new(stream), service).await;
+            }
           }
           None => {
             let _ = builder.serve_connection(TokioIo::new(stream), service).await;
@@ -86,7 +96,7 @@ async fn start_upstream(tls: Option<Arc<rustls::ServerConfig>>) -> Echo {
       });
     }
   });
-  Echo { addr, hits }
+  Echo { addr, hits, connections }
 }
 
 /// A CA & a TLS config for `localhost` signed by it, for the upstream.
@@ -99,12 +109,13 @@ fn upstream_tls() -> (String, Arc<rustls::ServerConfig>) {
   let leaf_key = KeyPair::generate().unwrap();
   let leaf = CertificateParams::new(vec!["localhost".to_string()]).unwrap().signed_by(&leaf_key, &issuer).unwrap();
   let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
-  let config = rustls::ServerConfig::builder_with_provider(provider())
+  let mut config = rustls::ServerConfig::builder_with_provider(provider())
     .with_safe_default_protocol_versions()
     .unwrap()
     .with_no_client_auth()
     .with_single_cert(vec![leaf.der().clone()], key)
     .unwrap();
+  config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
   (ca_cert.pem(), Arc::new(config))
 }
 
@@ -192,19 +203,25 @@ async fn connect(proxy: &Proxy, authority: &str) -> (u16, TcpStream) {
   (status, stream)
 }
 
-/// An HTTPS request through a `CONNECT` tunnel, trusting the proxy's CA.
-async fn https_get(proxy: &Proxy, authority: &str, path: &str, host: &str) -> (StatusCode, http::HeaderMap, String) {
+/// A TLS connection through a `CONNECT` tunnel, trusting the proxy's CA & offering `alpn`.
+async fn tunnel(proxy: &Proxy, authority: &str, alpn: &[&[u8]]) -> tokio_rustls::client::TlsStream<TcpStream> {
   let (status, stream) = connect(proxy, authority).await;
   assert_eq!(status, 200);
   let mut roots = rustls::RootCertStore::empty();
   roots.add(CertificateDer::from_pem_slice(proxy.ca_pem.as_bytes()).unwrap()).unwrap();
-  let config = rustls::ClientConfig::builder_with_provider(provider())
+  let mut config = rustls::ClientConfig::builder_with_provider(provider())
     .with_safe_default_protocol_versions()
     .unwrap()
     .with_root_certificates(roots)
     .with_no_client_auth();
+  config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
   let name = ServerName::try_from(authority.split(':').next().unwrap().to_string()).unwrap();
-  let tls = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, stream).await.unwrap();
+  tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, stream).await.unwrap()
+}
+
+/// An HTTPS request through a `CONNECT` tunnel, trusting the proxy's CA.
+async fn https_get(proxy: &Proxy, authority: &str, path: &str, host: &str) -> (StatusCode, http::HeaderMap, String) {
+  let tls = tunnel(proxy, authority, &[]).await;
   let request = Request::get(path)
     .header("host", host)
     .header("authorization", format!("Bearer {PLACEHOLDER}"))
@@ -310,6 +327,66 @@ async fn https_is_intercepted() {
   // A request within the tunnel can't claim to be for another host.
   let (status, ..) = https_get(&proxy, &authority, "/echo", "evil.com").await;
   assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+}
+
+#[tokio::test]
+async fn http2_clients_multiplex_their_requests_on_one_tunnel() {
+  let (upstream_ca, tls) = upstream_tls();
+  let upstream = start_upstream(Some(tls)).await;
+  let proxy = start_proxy(spec(&["localhost"], &[], false), Some(&upstream_ca), None).await;
+  let authority = format!("localhost:{}", upstream.addr.port());
+
+  let tls = tunnel(&proxy, &authority, &[b"h2", b"http/1.1"]).await;
+  assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+  let (sender, connection) =
+    hyper::client::conn::http2::handshake(hyper_util::rt::TokioExecutor::new(), TokioIo::new(tls)).await.unwrap();
+  tokio::spawn(connection);
+  let get = |authority: String| {
+    let mut sender = sender.clone();
+    async move {
+      let request = Request::get(format!("https://{authority}/echo"))
+        .header("authorization", format!("Bearer {PLACEHOLDER}"))
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+      let response = sender.send_request(request).await.unwrap();
+      let status = response.status();
+      (status, String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+    }
+  };
+  let responses = futures_util::future::join_all((0..5).map(|_| get(authority.clone()))).await;
+  for (status, body) in responses {
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, format!("auth=Bearer {SECRET};host={authority}"));
+  }
+
+  // `:authority` is checked like `Host`.
+  let (status, _) = get(format!("evil.com:{}", upstream.addr.port())).await;
+  assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+}
+
+#[tokio::test]
+async fn connections_to_the_upstream_are_reused() {
+  // HTTP/1: one request at a time, each on the connection the last one finished with.
+  let upstream = start_upstream(None).await;
+  let proxy = start_proxy(spec(&["localhost"], &[], false), None, None).await;
+  let url = format!("http://localhost:{}/echo", upstream.addr.port());
+  for _ in 0..3 {
+    assert_eq!(http_get(&proxy, &url, "x").await.0, StatusCode::OK);
+    // The connection goes back to the pool once the proxy sees the response has been read.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+  }
+  assert_eq!((upstream.hits.load(Ordering::SeqCst), upstream.connections.load(Ordering::SeqCst)), (3, 1));
+
+  // HTTP/2: requests made at once share one connection.
+  let (upstream_ca, tls) = upstream_tls();
+  let upstream = start_upstream(Some(tls)).await;
+  let proxy = start_proxy(spec(&["localhost"], &[], false), Some(&upstream_ca), None).await;
+  let authority = format!("localhost:{}", upstream.addr.port());
+  let gets = (0..5).map(|_| https_get(&proxy, &authority, "/echo", &authority));
+  for (status, ..) in futures_util::future::join_all(gets).await {
+    assert_eq!(status, StatusCode::OK);
+  }
+  assert_eq!((upstream.hits.load(Ordering::SeqCst), upstream.connections.load(Ordering::SeqCst)), (5, 1));
 }
 
 #[tokio::test]

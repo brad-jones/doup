@@ -156,6 +156,41 @@ tasks:
     cmds:
       - mbx test --workspace --test '*' {{if .TARGET}}--target {{.TARGET}}{{end}}
 
+  bench:
+    desc: Runs every benchmark, to measure how doup performs.
+    summary: |
+      Runs each of the bench:* tasks in turn, see their own summaries for what they measure & need.
+      Some measure against real services over the network, so expect a fair bit of variance between runs.
+    cmds:
+      - task: bench:proxy
+      - task: bench:proxy:sidecar
+
+  bench:proxy:
+    desc: Benchmarks the in process proxy (as WASM plugins use it), with & without the response cache.
+    summary: |
+      Fetches the crates.io index file of every crate in Cargo.lock, so needs the network.
+      See the Benchmarks section of projects/proxy/README.md.
+    deps:
+      - init:rustup
+    cmds:
+      - mbx test -p doup-proxy --test bench -- --ignored --nocapture
+
+  bench:proxy:sidecar:
+    desc: Benchmarks cargo in a container through a freshly built sidecar proxy, compared to no proxy at all.
+    summary: |
+      Resolves this repo's workspace against the crates.io index, so needs the network & docker.
+      See the Benchmarks section of projects/proxy/README.md.
+    deps:
+      - init:rustup
+      - build:proxy:image
+    vars:
+      VERSION:
+        sh: grep -m1 '^version' projects/proxy/Cargo.toml | cut -d '"' -f2
+    env:
+      DOUP_TEST_PROXY_IMAGE: ghcr.io/brad-jones/doup/proxy:{{.VERSION}}
+    cmds:
+      - mbx test -p doup-plugin-host --lib bench_ -- --ignored --nocapture
+
   build:
     desc: Build doup, the wit contract, it's plugins & the GitHub Action
     cmds:
@@ -251,7 +286,7 @@ tasks:
       - task: build:cli
       - task: build:plugins
       - task: build:proxy:image
-      - ./target/release/doup{{if eq OS "windows"}}.exe{{end}} update --local {{.CLI_ARGS}}
+      - time ./target/release/doup{{if eq OS "windows"}}.exe{{end}} update --local {{.CLI_ARGS}}
 
   bump:version:
     desc: Bumps all workspace packages (including the WIT contract) to the given version number, typically generated with convco.

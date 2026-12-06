@@ -37,7 +37,8 @@ network directly & get the real secrets.
 
 1. Upgrades (eg: websockets) & requests with more than one `Host` are refused.
 2. The host is resolved & the first address the policy allows is picked, see [rules](#rules). The request is sent to
-   exactly that address, so a second DNS lookup can't send it elsewhere.
+   exactly that address, so a second DNS lookup can't send it elsewhere. What a host resolved to is remembered for 30
+   seconds (`policy::caching_resolver`), as a lookup in a docker container can take ~50ms.
 3. Placeholders are found in the request's headers, as is or within base64/base64url, eg: the credentials of
    `Authorization: Basic ...`. A request carrying a placeholder to anywhere but its secret's `hosts` is refused, as is
    one in plain HTTP to a public address, where anyone on the way could read it. Otherwise the placeholders are swapped
@@ -47,6 +48,11 @@ network directly & get the real secrets.
    swapped back for their placeholders.
 6. Every request is logged, see `spec::LogEntry`. The host emits them as tracing events on the `doup::proxy` target,
    `debug` when allowed & `warn` when denied or failed. URLs never hold a secret.
+
+Connections upstream are reused (`upstream::Upstream`), per host & address, for up to 30 seconds idle, as a new one
+costs a TCP & a TLS handshake, often more than the request itself. HTTP/2 is used where the server offers it, so
+requests made at once share one connection. The sidecar offers HTTP/2 within its tunnels too, so clients that speak it
+(eg: cargo, through curl) multiplex their requests rather than queueing them on a couple of HTTP/1 connections.
 
 A refused request gets a `403` (or `400`/`501`) from the proxy itself, with the reason in its `text/plain` body & the
 `X-Doup-Reason` header. When the upstream can't be reached, a container gets a `502` & a WASM plugin the matching
@@ -159,3 +165,14 @@ names a proxy image, eg: after `task build:proxy:image`:
 ```sh
 DOUP_TEST_PROXY_IMAGE=ghcr.io/brad-jones/doup/proxy:<version> pixi run -- mbx test -p doup-plugin-host --lib proxied
 ```
+
+### Benchmarks
+
+Two ignored tests measure the proxy against the real crates.io sparse index, so need the network. `task bench` runs
+both:
+
+- `task bench:proxy`: `tests/bench.rs`, the in process proxy (as WASM plugins use it), with & without the cache.
+- `task bench:proxy:sidecar`: `bench_cargo_through_the_sidecar` in the plugin host, `cargo update` in a container
+  through a real sidecar compared to no proxy at all. Builds the proxy's image first & needs docker.
+
+The index is behind a CDN, so expect a fair bit of variance between runs.

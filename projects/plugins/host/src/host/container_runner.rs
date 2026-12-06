@@ -806,4 +806,101 @@ mod tests {
     let networks = docker.list_networks(Some(options)).await.unwrap();
     assert!(networks.iter().all(|network| !network.name.as_deref().unwrap_or_default().starts_with("doup-")));
   }
+
+  /// Benchmarks the sidecar proxy against no proxy at all, with what the cargo plugin really does: resolving this
+  /// repo's workspace against the crates.io sparse index, with a cold & a warm `CARGO_HOME`. Needs the network & the
+  /// proxy's image, so it's ignored:
+  ///
+  /// ```sh
+  /// task build:proxy:image
+  /// DOUP_TEST_PROXY_IMAGE=ghcr.io/brad-jones/doup/proxy:<version> \
+  ///   pixi run -- mbx test -p doup-plugin-host --lib bench_ -- --ignored --nocapture
+  /// ```
+  #[tokio::test(flavor = "multi_thread")]
+  #[ignore = "needs the network & the proxy's image"]
+  async fn bench_cargo_through_the_sidecar() {
+    let Ok(image) = std::env::var("DOUP_TEST_PROXY_IMAGE") else {
+      eprintln!("skipped, DOUP_TEST_PROXY_IMAGE is unset");
+      return;
+    };
+    if !docker_available().await {
+      return;
+    }
+    let workspace = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+    let init = tempfile::tempdir().unwrap();
+    std::fs::write(
+      init.path().join("cargo.sh"),
+      "set -eu\nexport RUSTUP_TOOLCHAIN=\"$(rustup default | cut -d ' ' -f 1)\"\n\
+       export CARGO_HOME=/container-cache/cargo-home\n\
+       if [ -n \"${SSL_CERT_FILE:-}\" ]; then export CARGO_HTTP_CAINFO=\"$SSL_CERT_FILE\"; fi\n\
+       exec cargo \"$@\"\n",
+    )
+    .unwrap();
+    let proxy_cache = tempfile::tempdir().unwrap();
+    let policy = |network: ContainerNetwork, cache: &Path| ContainerPolicy::Allowed {
+      plugin: "bench".to_string(),
+      mounts: ContainerMounts {
+        workspace: workspace.clone(),
+        workspace_access: AccessMode::ReadOnly,
+        init: init.path().to_path_buf(),
+        init_access: AccessMode::ReadOnly,
+        cache: cache.to_path_buf(),
+      },
+      network,
+    };
+    let proxied = |cache: bool| {
+      ContainerNetwork::Proxied(Arc::new(Sidecar {
+        plugin: "bench".to_string(),
+        image: image.clone(),
+        session: SessionSpec {
+          id: "bench".into(),
+          allow: vec![],
+          deny: vec![],
+          bot_allow: vec![],
+          cache,
+          secrets: vec![],
+        },
+        cache: cache.then(|| (proxy_cache.path().to_path_buf(), CacheOptions::default())),
+        id_token: None,
+      }))
+    };
+    let cargo = RunRequest {
+      image: "docker.io/library/rust:slim".to_string(),
+      entrypoint: None,
+      command: ["sh", "/container-init/cargo.sh", "update", "--workspace", "--dry-run"]
+        .map(ToString::to_string)
+        .to_vec(),
+      env: vec![],
+      working_dir: None,
+    };
+    let noop = RunRequest { command: vec!["true".to_string()], ..cargo.clone() };
+    // Pulls the images, so they aren't part of any timing.
+    run(&policy(proxied(false), init.path()), noop.clone()).await.unwrap();
+
+    let time = async |name: &str, network: ContainerNetwork, cargo_home: &Path, request: &RunRequest| {
+      let started = std::time::Instant::now();
+      let output = run(&policy(network, cargo_home), request.clone()).await;
+      let elapsed = started.elapsed().as_secs_f64();
+      println!("{name:<44} {elapsed:>7.2}s {}", if output.is_ok() { "" } else { "FAILED" });
+      if let Err(err) = output {
+        println!("{err}");
+      }
+    };
+    time("start & stop only, direct", ContainerNetwork::Direct, init.path(), &noop).await;
+    time("start & stop only, proxied", proxied(true), init.path(), &noop).await;
+
+    let home = tempfile::tempdir().unwrap();
+    time("direct, cold cargo", ContainerNetwork::Direct, home.path(), &cargo).await;
+    time("direct, warm cargo", ContainerNetwork::Direct, home.path(), &cargo).await;
+
+    let home = tempfile::tempdir().unwrap();
+    time("proxied, no cache, cold cargo", proxied(false), home.path(), &cargo).await;
+    time("proxied, no cache, warm cargo", proxied(false), home.path(), &cargo).await;
+
+    let home = tempfile::tempdir().unwrap();
+    time("proxied, cold cache, cold cargo", proxied(true), home.path(), &cargo).await;
+    time("proxied, warm cache, warm cargo", proxied(true), home.path(), &cargo).await;
+    let home = tempfile::tempdir().unwrap();
+    time("proxied, warm cache, cold cargo", proxied(true), home.path(), &cargo).await;
+  }
 }

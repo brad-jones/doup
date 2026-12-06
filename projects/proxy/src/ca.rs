@@ -132,7 +132,7 @@ impl CertAuthority {
       .with_safe_default_protocol_versions()?
       .with_no_client_auth()
       .with_single_cert(vec![leaf.der().clone(), self.cert_der.clone()], key)?;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
   }
 }

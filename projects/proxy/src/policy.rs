@@ -1,18 +1,58 @@
 //! Decides where a session's requests may go.
 
 use crate::rules::{Destination, Rule, RuleError, is_non_public_ip, normalize_host, normalize_ip, parse_rules};
-use futures_util::future::BoxFuture;
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
+use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Resolves a host to every IP address it has.
 pub type Resolver = Arc<dyn Fn(String) -> BoxFuture<'static, io::Result<Vec<IpAddr>>> + Send + Sync>;
+
+/// How long [`caching_resolver`] remembers what the OS resolved by default. `getaddrinfo` doesn't give the record's
+/// TTL, this is short enough to follow a host that moves & long enough to cover a burst of requests.
+pub const DNS_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Resolves with the OS, as `getaddrinfo` does.
 pub fn system_resolver() -> Resolver {
   Arc::new(|host: String| {
     Box::pin(async move { Ok(tokio::net::lookup_host((host.as_str(), 0)).await?.map(|addr| addr.ip()).collect()) })
+  })
+}
+
+type SharedLookup = Shared<BoxFuture<'static, Result<Arc<Vec<IpAddr>>, (io::ErrorKind, String)>>>;
+
+/// Remembers what `resolver` resolved each host to for `ttl`, & has lookups of a host that's being resolved wait for
+/// that rather than resolve it again. Failures are not remembered. Resolving can be slow, eg: ~50ms a lookup in a
+/// docker container, which would otherwise be paid by every request.
+pub fn caching_resolver(resolver: Resolver, ttl: Duration) -> Resolver {
+  let cache: Arc<Mutex<HashMap<String, (Instant, SharedLookup)>>> = Arc::default();
+  Arc::new(move |host: String| {
+    let lookup = {
+      let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+      let usable = |(at, lookup): &(Instant, SharedLookup)| match lookup.peek() {
+        None => true,
+        Some(Ok(_)) => at.elapsed() < ttl,
+        Some(Err(_)) => false,
+      };
+      match cache.get(&host).filter(|entry| usable(entry)) {
+        Some((_, lookup)) => lookup.clone(),
+        None => {
+          cache.retain(|_, entry| usable(entry));
+          let resolving = resolver(host.clone());
+          let lookup = async move { resolving.await.map(Arc::new).map_err(|err| (err.kind(), err.to_string())) };
+          let lookup = lookup.boxed().shared();
+          cache.insert(host, (Instant::now(), lookup.clone()));
+          lookup
+        }
+      }
+    };
+    Box::pin(
+      async move { lookup.await.map(|ips| ips.to_vec()).map_err(|(kind, message)| io::Error::new(kind, message)) },
+    )
   })
 }
 
@@ -262,5 +302,38 @@ mod tests {
   async fn an_ip_host_is_not_resolved() {
     let ip = Policy::new::<&str>(&[], &[]).unwrap().resolve("8.8.4.4", 53, &resolver(&["1.1.1.1"])).await.unwrap();
     assert_eq!(ip, "8.8.4.4".parse::<IpAddr>().unwrap());
+  }
+
+  #[tokio::test]
+  async fn the_caching_resolver_shares_lookups_until_they_expire() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    let inner: Resolver = Arc::new(move |host: String| {
+      let n = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+      Box::pin(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        match host.as_str() {
+          "fails.example" => Err(io::Error::new(io::ErrorKind::NotFound, "nope")),
+          _ => Ok(vec![IpAddr::from([1, 1, 1, n as u8])]),
+        }
+      })
+    });
+    let count = || calls.load(std::sync::atomic::Ordering::SeqCst);
+    let cached = caching_resolver(inner, Duration::from_millis(100));
+
+    // Lookups made at once share the one resolution, as do those after it.
+    let (a, b) = tokio::join!(cached("a.example".into()), cached("a.example".into()));
+    assert_eq!((a.unwrap(), b.unwrap(), count()), (vec![[1, 1, 1, 0].into()], vec![[1, 1, 1, 0].into()], 1));
+    assert_eq!(cached("a.example".into()).await.unwrap(), vec![IpAddr::from([1, 1, 1, 0])]);
+    assert_eq!(count(), 1);
+
+    // Failures aren't remembered.
+    for _ in 0..2 {
+      assert_eq!(cached("fails.example".into()).await.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+    assert_eq!(count(), 3);
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(cached("a.example".into()).await.unwrap(), vec![IpAddr::from([1, 1, 1, 3])]);
   }
 }

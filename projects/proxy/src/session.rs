@@ -4,7 +4,7 @@
 use crate::cache::{CacheWriter, Cached, Lookup, ResponseCache};
 use crate::fetch::{DirectFetch, Fetch};
 use crate::oidc::{IdTokenSource, OidcToken};
-use crate::policy::{Policy, Resolver, system_resolver};
+use crate::policy::{DNS_CACHE_TTL, Policy, Resolver, caching_resolver, system_resolver};
 use crate::rules::{Destination, Rule, RuleError, is_non_public_ip, parse_rules};
 use crate::secrets::{self, Placeholder};
 use crate::spec::{CacheStatus, Decision, LogEntry, SecretSource, SessionSpec};
@@ -134,7 +134,7 @@ impl Default for SessionOptions {
   fn default() -> Self {
     Self {
       cache: None,
-      resolver: system_resolver(),
+      resolver: caching_resolver(system_resolver(), DNS_CACHE_TTL),
       upstream: Upstream::default(),
       id_tokens: None,
       fetch: Arc::new(DirectFetch::default()),
