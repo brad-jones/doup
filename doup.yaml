@@ -4,9 +4,9 @@ with:
   github_token: ${secret:github_token}
 
 platform:
-  use: doup:platform-plugin-github@0.1.7
+  use: doup:platform-plugin-github@0.2.0
   with:
     repository: brad-jones/doup
 
 ecosystems:
-  - use: doup:ecosystem-plugin-cargo@0.1.7
+  - use: doup:ecosystem-plugin-cargo@0.2.0
