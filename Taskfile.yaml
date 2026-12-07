@@ -137,7 +137,8 @@ tasks:
     deps:
       - init:rustup
     cmds:
-      - mbx test --workspace --lib --bins
+      - mbx nextest run --workspace --lib --bins
+      # nextest can't run doc tests, see: <https://github.com/nextest-rs/nextest/issues/16>
       - mbx test --workspace --doc
       - task: test:action
 
@@ -154,7 +155,7 @@ tasks:
     deps:
       - init:rustup
     cmds:
-      - mbx test --workspace --test '*' {{if .TARGET}}--target {{.TARGET}}{{end}}
+      - mbx nextest run --workspace --test '*' {{if .TARGET}}--target {{.TARGET}}{{end}}
 
   bench:
     desc: Runs every benchmark, to measure how doup performs.

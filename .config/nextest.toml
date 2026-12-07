@@ -1,0 +1,6 @@
+# https://nexte.st/docs/configuration/
+
+# Selected in CI with NEXTEST_PROFILE=ci, see .github/workflows/
+[profile.ci]
+# A CI run is slow to repeat, so run every test & report all of the failures at once.
+fail-fast = false
