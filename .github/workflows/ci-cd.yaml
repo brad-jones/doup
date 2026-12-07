@@ -16,6 +16,11 @@ env:
   # budget (10% of the disk, min 10GiB) is smaller than the target dir of x86_64-unknown-linux-gnu (test + release +
   # wasm plugins) & x86_64-pc-windows-msvc (pdbs), which was being deleted before every cache save.
   MBX_TARGET_MAX_SIZE: 20GiB
+  # Full debuginfo is the dev/test default and is costly to generate, link & cache (esp. pdbs on Windows). CI has no use
+  # for a debugger, line tables are enough for backtraces. The release profile already emits no debuginfo.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # Runs every test rather than stopping at the first failure, see .config/nextest.toml
+  NEXTEST_PROFILE: ci
 
 jobs:
   # Works out what this run is for. Normally a push to master is a candidate for a new release, in which
@@ -95,6 +100,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
+      # Link with the LLVM linker bundled with rustc instead of MSVC's link.exe, which is much slower.
+      # Cargo only reads the variable matching the target being built, so it is inert on other platforms.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
     strategy:
       fail-fast: false
       matrix:
@@ -107,6 +116,34 @@ jobs:
           - { target: aarch64-pc-windows-msvc, os: windows-11-arm, exeSuffix: ".exe", extra: false }
           - { target: aarch64-apple-darwin, os: avrea-macos-26-8-vcpu, exeSuffix: "", extra: false }
     steps:
+      # Must run before checkout so nothing written afterwards gets scanned in real time, see
+      # https://www.warpbuild.com/guides/faster-windows-github-actions. Runners are ephemeral so the
+      # exclusions never outlive the job.
+      - name: 🛡️ Exclude build paths from Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-MpPreference -ExclusionPath @(
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            "$env:USERPROFILE\.cargo",
+            "$env:USERPROFILE\.rustup",
+            "$env:LOCALAPPDATA\rattler"
+          )
+          Add-MpPreference -ExclusionProcess @(
+            "cargo.exe",
+            "rustc.exe",
+            "rustup.exe",
+            "link.exe",
+            "cl.exe",
+            "lld-link.exe",
+            "rust-lld.exe",
+            "mbx.exe",
+            "cargo-nextest.exe",
+            "pixi.exe"
+          )
+
       - name: ⬇️ Git Checkout
         uses: actions/checkout@v7
 
