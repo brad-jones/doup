@@ -12,7 +12,7 @@ doup-proxy = { path = "../proxy", features = ["client"] }
 futures = "0.3.34"
 ignore = "0.4.35"
 semver = "1.0.28"
-serde-saphyr = "2.2.0"
+serde-saphyr = "3.0.0"
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 tempfile = "3.27.0"
