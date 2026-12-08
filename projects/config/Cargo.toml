@@ -11,7 +11,7 @@ hex = "0.4.3"
 jsonschema = { version = "0.64.1", features = ["macros"] }
 semver = { version = "1.0.28", features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde-saphyr = "2.2.0"
+serde-saphyr = "3.0.0"
 serde_json = "1.0.154"
 ssh-key = "0.6.7"
 tempfile = "3.27.0"
