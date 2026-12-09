@@ -5,7 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.2.0](https://github.com/brad-jones/doup/compare/v0.1.7...fc470e66b0aa2b4694e2a23c2eecabe7f7cf5d33) (2026-12-06)
+### [v0.2.1](https://github.com/brad-jones/doup/compare/v0.2.0...ce108276b6a85577b900b0880a668673198bc37d) (2026-12-09)
+
+#### Changed
+
+* **doup:** update serde from 1.0.229 to 1.0.230 ([ce10827](https://github.com/brad-jones/doup/commit/ce108276b6a85577b900b0880a668673198bc37d))
+* **doup:** update wasmtime-wasi-http from 51.0.0 to 51.0.1 ([c39f58d](https://github.com/brad-jones/doup/commit/c39f58df357dfb2c0b831fc01c494bd251dee6d3))
+* **doup:** update wasmtime from 51.0.0 to 51.0.1 ([0ef4c95](https://github.com/brad-jones/doup/commit/0ef4c953e885fd8d020b3c62deb93d5c52700654))
+* **doup:** update clap from 4.6.7 to 4.6.10 ([fb7a906](https://github.com/brad-jones/doup/commit/fb7a906ee2dff585206a80b4970ccda473ec7f1e))
+* **doup:** update hyper from 1.13.0 to 1.13.1 ([527b0ae](https://github.com/brad-jones/doup/commit/527b0ae9802bdfacaf35bfdd301776a53a0f362b))
+* **doup:** update jsonschema from 0.64.1 to 0.65.0 ([2176683](https://github.com/brad-jones/doup/commit/217668346fa01a1e270db01f3e1674167a4b0cec))
+* **doup:** update rcgen from 0.14.11 to 0.14.12 ([fa40b3b](https://github.com/brad-jones/doup/commit/fa40b3b7b3df97104c0c75addea47deac25e114e))
+* **doup:** update serde-saphyr from 2.2.0 to 3.0.0 ([2d68b41](https://github.com/brad-jones/doup/commit/2d68b41bb94338bff7673232932cf4dffdd0ce7f))
+* go to 8 cpus ([c28e6c1](https://github.com/brad-jones/doup/commit/c28e6c18cd6ed2b524e6e392c92345abd710c3b2))
+* speed up builds and tests ([8b70a69](https://github.com/brad-jones/doup/commit/8b70a69ae86d6d8130b5f5bb9ae8d851153c9b2e))
+* run tests with cargo-nextest and bump mbx to v2 ([f577654](https://github.com/brad-jones/doup/commit/f577654a4c87cc5bd5318304ce7c552705fa2fe3))
+* **doup:** update wit-bindgen from 0.63.0 to 0.64.0 ([3abf94a](https://github.com/brad-jones/doup/commit/3abf94ac07a64df3f7502fbc94442b3dd3e8fc44))
+* **doup:** update anyhow from 1.0.104 to 1.0.105 ([98feb31](https://github.com/brad-jones/doup/commit/98feb314c432bf75191ed1ac02a2323546597ed8))
+* **doup:** update jsonschema from 0.61.0 to 0.64.1 ([beb38c1](https://github.com/brad-jones/doup/commit/beb38c1d727dc8a87eb0806995ad3924c6ac2031))
+* **doup:** update serde-saphyr from 2.1.0 to 2.2.0 ([823fd68](https://github.com/brad-jones/doup/commit/823fd685a8b2c01ea74c2e65235de862f3e5f0ee))
+* **doup:** update url from 2.5.8 to 2.5.9 ([a823acf](https://github.com/brad-jones/doup/commit/a823acff51fce2dd535f7dbec441d1af38b5b11a))
+* **doup:** update toml from 1.2.2+spec-1.1.0 to 1.2.3+spec-1.1.0 ([df60f87](https://github.com/brad-jones/doup/commit/df60f875b5cfd02d87248c070db65c1d93dff130))
+* **doup:** update http from 1.5.0 to 1.6.0 ([6aca993](https://github.com/brad-jones/doup/commit/6aca993e990055a877718bfb9077a8aadce478cb))
+* **doup:** update rustls from 0.23.46 to 0.23.48 ([deeea28](https://github.com/brad-jones/doup/commit/deeea281b62103556a884d1a94f9255b44d5ebc7))
+* **doup:** update bytes from 1.12.1 to 1.12.2 ([1f8581d](https://github.com/brad-jones/doup/commit/1f8581d317af9fff0c1e567b9c3754af318c5426))
+* **doup:** update hyper from 1.12.0 to 1.13.0 ([781c2e6](https://github.com/brad-jones/doup/commit/781c2e60dee905755a4e15fc2edbc13008277f45))
+* run integration tests for the 3 major operating systems ([38869ac](https://github.com/brad-jones/doup/commit/38869ac4370712cc7b0c2c6d8edf986067da59ec))
+* bump doup lock versions ([dbd3068](https://github.com/brad-jones/doup/commit/dbd30685f98b32272dcef3cd671e538b2f07381e))
+
+## [v0.2.0](https://github.com/brad-jones/doup/compare/v0.1.7...v0.2.0) (2026-12-06)
 
 ### Added
 

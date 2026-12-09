@@ -21373,7 +21373,7 @@ function run(command, args, env) {
   });
 }
 async function main() {
-  const version = resolveVersion(getInput("version"), "0.2.0");
+  const version = resolveVersion(getInput("version"), "0.2.1");
   const args = splitArgs(getInput("args"));
   if (args.length === 0)
     throw new Error("The args input must not be empty.");
