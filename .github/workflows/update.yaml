@@ -2,9 +2,9 @@ name: Update Dependencies
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: 0 4 * * *
-      timezone: Australia/Sydney
+  #schedule:
+  #  - cron: 0 4 * * *
+  #    timezone: Australia/Sydney
 
 env:
   CI: true
